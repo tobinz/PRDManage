@@ -13,7 +13,7 @@ import { isDecimalString } from '../../utils/decimalString'
 import { flattenDepartments, type DepartmentOption } from './departmentOptions'
 import RoleChoices from './role/RoleChoices.vue'
 import RoleNames from './role/RoleNames.vue'
-import { assignedRoles, fieldValues, listPath, passwordErrors, profiles, roleChoices, saveRecord, systemResource, type Kind, type SystemRecord } from './systemResource'
+import { assignedRoles, employmentLabels, fieldValues, listPath, passwordErrors, profiles, roleChoices, saveRecord, systemResource, type Kind, type SystemRecord } from './systemResource'
 
 const route = useRoute()
 const router = useRouter()
@@ -81,6 +81,9 @@ onMounted(load)
 function changePerson(person: string | null) {
   values.value.leaderId = person || ''
 }
+function changeEmployment() {
+  if (values.value.employmentStatus === 'IN_SERVICE') values.value.departureDate = ''
+}
 function save() {
   return submit(async () => {
     const invalid = profile.fields.find(field => field.required && !values.value[field.key]?.trim())
@@ -122,6 +125,13 @@ function save() {
           <select v-else-if="field.type === 'status'" :id="controlId" v-model="values[field.key]" :aria-describedby="descriptionId">
             <option value="ACTIVE">启用</option><option value="DISABLED">停用</option>
           </select>
+          <select v-else-if="field.type === 'employment'" :id="controlId" v-model="values[field.key]"
+            :required="field.required" :aria-describedby="descriptionId" @change="changeEmployment">
+            <option v-for="(label, status) in employmentLabels" :key="status" :value="status">{{ label }}</option>
+          </select>
+          <input v-else-if="field.type === 'date'" :id="controlId" v-model="values[field.key]" type="date"
+            min="1000-01-01" max="9999-12-31" :aria-describedby="descriptionId"
+            :disabled="field.key === 'departureDate' && values.employmentStatus === 'IN_SERVICE'" />
           <select v-else-if="field.type === 'parent' || field.type === 'department'" :id="controlId" v-model="values[field.key]"
             :required="field.required" :aria-describedby="descriptionId">
             <option value="">{{ field.type === 'parent' ? '顶级部门' : '请选择部门' }}</option>

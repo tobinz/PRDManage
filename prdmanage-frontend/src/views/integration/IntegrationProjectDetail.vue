@@ -98,7 +98,7 @@ onMounted(load)
 </script>
 <template>
   <RouterLink class="back-link" :to="from">← {{ objectBackLabel(from, '返回集成项目清单') }}</RouterLink>
-  <LoadFeedback :loading="loading" :failure="loadError" @retry="load">
+  <LoadFeedback preserve :loading="loading" :failure="loadError" @retry="load">
     <template v-if="row">
       <RecordHeading :title="row.name" :number="row.projectNo">
         <template #actions>

@@ -81,12 +81,12 @@ public class UserService {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public User create(UserCreate data, long actor, String number) {
+    public User create(UserCreate data, long actor, String number, UserEmployment employment) {
         requireEnabledDepartment(data.departmentId());
         String hash = passwords.hash(data.initialPassword(), "initialPassword");
         var create = new UserWrite(data.displayName(), data.departmentId(), data.jobTitle(),
-                data.phone(), data.email(), false, null, data.roleIds());
-        long id = mapper.insert(number == null ? nextLogin(data.displayName()) : number, create, hash,
+                data.phone(), data.email(), false, null, data.roleIds(), null, null, null);
+        long id = mapper.insert(number == null ? nextLogin(data.displayName()) : number, create, employment, hash,
                 clock.utcDateTime());
         List<Long> desiredRoles = data.roleIds() == null
                 ? List.of(roles.id(Boolean.TRUE.equals(data.systemAdmin()) ? SYS_ADMIN : COLLABORATOR)) : data.roleIds();
@@ -108,8 +108,8 @@ public class UserService {
 
     private long createExternalPerson(CurrentUser actor, String name, long department, String action) {
         requireEnabledDepartment(department);
-        var input = new UserWrite(name, department, null, null, null, false, null, null);
-        long id = mapper.insert(nextLogin(name), input, null, clock.utcDateTime());
+        var input = new UserWrite(name, department, null, null, null, false, null, null, null, null, null);
+        long id = mapper.insert(nextLogin(name), input, UserEmployment.DEFAULT, null, clock.utcDateTime());
         roles.setUserRoles(id, List.of(roles.id(COLLABORATOR)));
         audit.record(actor.id(), "USER", id, action);
         return id;
@@ -121,8 +121,10 @@ public class UserService {
         if (current.departmentId() != data.departmentId()) {
             requireEnabledDepartment(data.departmentId());
         }
-        mapper.update(id, data, clock.utcDateTime());
-        audit.record(actor, "USER", id, "UPDATE");
+        var before = current.employment();
+        var employment = before.merge(data.employmentStatus(), data.hireDate(), data.departureDate());
+        mapper.update(id, data, employment, clock.utcDateTime());
+        audit.record(actor, "USER", id, "UPDATE", employment.changesFrom(before));
         if (data.roleIds() != null) {
             roles.setUserRoles(id, data.roleIds());
             audit.record(actor, "USER", id, "UPDATE_USER_ROLES");

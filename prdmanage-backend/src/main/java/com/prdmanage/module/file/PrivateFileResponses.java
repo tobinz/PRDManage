@@ -1,6 +1,8 @@
 package com.prdmanage.module.file;
 
 import com.prdmanage.common.CurrentUser;
+import com.prdmanage.module.system.SecurityAuditEvents;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
@@ -15,16 +17,28 @@ public class PrivateFileResponses {
 
     private final FileReadService reads;
     private final ImagePreview images;
+    private final SecurityAuditEvents audit;
 
-    PrivateFileResponses(FileReadService reads, ImagePreview images) {
+    PrivateFileResponses(FileReadService reads, ImagePreview images, SecurityAuditEvents audit) {
         this.reads = reads;
         this.images = images;
+        this.audit = audit;
     }
 
     public ResponseEntity<InputStreamResource> download(CurrentUser actor, long fileId) {
         var file = reads.open(actor, fileId, false);
-        return secureResponse(MediaType.APPLICATION_OCTET_STREAM, disposition("attachment", file.originalName()))
-                .contentLength(file.sizeBytes()).body(new InputStreamResource(file.content()));
+        try {
+            audit.download(actor.id(), fileId);
+            return secureResponse(MediaType.APPLICATION_OCTET_STREAM, disposition("attachment", file.originalName()))
+                    .contentLength(file.sizeBytes()).body(new InputStreamResource(file.content()));
+        } catch (RuntimeException | Error failure) {
+            try {
+                file.content().close();
+            } catch (IOException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
     }
 
     public ResponseEntity<byte[]> preview(CurrentUser actor, long fileId) {

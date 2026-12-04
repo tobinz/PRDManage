@@ -77,20 +77,20 @@ class JwtSessions {
         return claims;
     }
 
-    void close(String authorization) {
+    Long close(String authorization) {
         String token = bearer(authorization);
         if (token == null) {
-            return;
+            return null;
         }
         SessionClaims claims;
         try {
             claims = parse(token);
         } catch (ApiException failure) {
             // A missing or expired session is already logged out.
-            return;
+            return null;
         }
         try {
-            redis.delete(keys.key("session:" + claims.sessionId()));
+            return Boolean.TRUE.equals(redis.delete(keys.key("session:" + claims.sessionId()))) ? claims.userId() : null;
         } catch (DataAccessException exception) {
             throw AuthFailure.sessionStoreUnavailable();
         }

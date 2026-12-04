@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import type { Pinia } from 'pinia'
 import { useSessionStore } from '../stores/session'
+import { installPageReturn, usePageReturnStore } from '../stores/pageReturn'
 import { isDecimalString } from '../utils/decimalString'
 import { useNotice } from '../composables/useNotice'
 
@@ -23,9 +24,14 @@ function system(resourcePath: string, resource: string, title: string, singular:
 }
 
 export function makeRouter(pinia: Pinia) {
+  const pageReturn = usePageReturnStore(pinia)
   const router = createRouter({
     history: createWebHistory(),
-    scrollBehavior: () => ({ top: 0 }),
+    scrollBehavior(to, _from, saved) {
+      if (saved) pageReturn.restoreHistory(to, saved)
+      if (saved || pageReturn.preserves(to.fullPath)) return false
+      return { top: 0, left: 0 }
+    },
     routes: [
       { path: '/login', name: 'login', component: auth, meta: { public: true, title: '登录' } },
       { path: '/activate', redirect: { name: 'login', query: {}, hash: '' } },
@@ -102,11 +108,14 @@ export function makeRouter(pinia: Pinia) {
           meta: { title: '文件清理', admin: true, section: '系统管理' } },
         { path: 'system/database', name: 'system-database', component: () => import('../views/system/database/DatabaseViewer.vue'),
           meta: { title: '数据库查看', admin: true, section: '系统管理' } },
+        { path: 'system/security-audit', name: 'system-security-audit', component: () => import('../views/system/SecurityAuditList.vue'),
+          meta: { title: '安全审核日志', admin: true, section: '系统管理' } },
         { path: 'forbidden', name: 'forbidden', component: message, meta: { title: '无操作权限', message: '当前账号没有访问此页面所需的权限。' } },
         { path: ':pathMatch(.*)*', name: 'not-found', component: message, meta: { title: '页面不存在', message: '请从导航继续访问。' } },
       ] },
     ],
   })
+  document.addEventListener('click', installPageReturn(router, pageReturn), true)
   const session = useSessionStore(pinia)
   router.beforeEach(async to => {
     if (to.meta.public && !session.user) return

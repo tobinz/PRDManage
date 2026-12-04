@@ -53,7 +53,7 @@ function completionRate(project: ActiveRdProject) {
 <template>
   <section class="surface overview-panel workbench-progress" aria-labelledby="workbench-rd-heading" :aria-busy="loading">
     <header class="overview-panel-header">
-      <h2 id="workbench-rd-heading">研发项目与任务进度统计</h2>
+      <h2 id="workbench-rd-heading" class="overview-section-heading" tabindex="-1">研发项目与任务进度统计</h2>
       <span v-if="result" class="overview-date">{{ result.businessDate }}</span>
     </header>
     <LoadFeedback v-if="loading || failure" :loading="loading" :failure="failure" @retry="load" />

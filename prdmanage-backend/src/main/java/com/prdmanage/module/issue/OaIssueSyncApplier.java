@@ -13,8 +13,12 @@ import com.prdmanage.module.issue.OaIssueReferences.Cache;
 import com.prdmanage.module.issue.OaIssueReferences.Reservations;
 import com.prdmanage.module.sequence.NumberSequenceService;
 import com.prdmanage.module.sequence.SequenceKey;
+import com.prdmanage.module.system.OperationAudit;
+import com.prdmanage.module.system.SecurityAuditEvents;
+import com.prdmanage.module.system.SecurityAuditEvents.OaChange;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -40,9 +44,11 @@ class OaIssueSyncApplier {
     private final OaIssueMerge merge;
     private final NumberSequenceService numbers;
     private final TransactionTemplate writes;
+    private final OperationAudit audit;
 
     OaIssueSyncApplier(IssueService issues, IssueMapper mapper, IssueRelations relations, OaIssueSourceMapper sources,
-                       OaIssueReferences references, OaIssueMerge merge, NumberSequenceService numbers, TransactionTemplate tx) {
+                       OaIssueReferences references, OaIssueMerge merge, NumberSequenceService numbers,
+                       TransactionTemplate tx, OperationAudit audit) {
         this.issues = issues;
         this.mapper = mapper;
         this.relations = relations;
@@ -50,6 +56,7 @@ class OaIssueSyncApplier {
         this.references = references;
         this.merge = merge;
         this.numbers = numbers;
+        this.audit = audit;
         writes = new TransactionTemplate(tx.getTransactionManager());
         writes.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -170,22 +177,27 @@ class OaIssueSyncApplier {
         var change = draft.apply(batch.cache(), currentOwners(seen), reserved.customerNo(), reserved.archives());
         batch.token().check();
         if (seen.issue() == null) create(batch, change, lifecycle);
-        else refresh(batch, seen.issue(), change, lifecycle);
+        else refresh(batch, seen, change, lifecycle);
     }
 
     private void repeat(BatchItem batch, Seen seen) {
         verify(batch.item(), seen);
         var issue = seen.issue();
         var source = seen.source();
-        if (historicallyClosed(seen) && OaIssueLifecycle.contradictoryArchive(batch.item()) && !source.flags().conflict()) {
-            sources.flagHistoricalArchiveConflict(issue.id());
-            sources.count(batch.runId(), Result.UPDATED, true);
-            return;
-        }
-        boolean flagged = !source.flags().conflict() && OaIssueMerge.editable(issue)
-                && expectedDateDiffers(batch.item(), issue, source.mapping())
-                && sources.flagExpectedDateConflict(issue.id(), batch.hash());
+        boolean flagged = flagConflict(batch, seen);
+        if (flagged) auditMissingChange(batch, issue.id(), Set.of(OaChange.REVIEW_FLAGS));
         sources.count(batch.runId(), flagged ? Result.UPDATED : Result.UNCHANGED, source.flags().pending() || flagged);
+    }
+
+    private boolean flagConflict(BatchItem batch, Seen seen) {
+        var issue = seen.issue();
+        var source = seen.source();
+        if (source.flags().conflict()) return false;
+        if (historicallyClosed(seen) && OaIssueLifecycle.contradictoryArchive(batch.item())) {
+            return sources.flagHistoricalArchiveConflict(issue.id());
+        }
+        return OaIssueMerge.editable(issue) && expectedDateDiffers(batch.item(), issue, source.mapping())
+                && sources.flagExpectedDateConflict(issue.id(), batch.hash());
     }
 
     private static boolean expectedDateDiffers(Item item, Stored issue, Mapping mapping) {
@@ -224,16 +236,17 @@ class OaIssueSyncApplier {
         sources.count(batch.runId(), Result.CREATED, flags.pending());
     }
 
-    private void refresh(BatchItem batch, Stored issue, OaIssueMerge.Change change, OaIssueLifecycle lifecycle) {
-        if (change.changed() || lifecycle.changed(issue)) {
+    private void refresh(BatchItem batch, Seen seen, OaIssueMerge.Change change, OaIssueLifecycle lifecycle) {
+        var issue = seen.issue();
+        boolean businessAudit = change.changed() || lifecycle.changed(issue);
+        if (businessAudit) {
             var edit = new IssueService.OaUpdate(change.identity(), change.title(), change.problem(), change.solution(),
                     change.customer(), change.links(), change.workOrder());
             issues.updateFromOa(batch.actor(), issue, edit, lifecycle, batch.runId());
         }
         saveOwners(issue.id(), change.owners());
         var flags = change.flags().withConflict(lifecycle.conflict());
-        sources.save(false, issue.id(), batch.item(), batch.hash(), change.applied(), change.mapping(), flags, batch.replay());
-        sources.count(batch.runId(), Result.UPDATED, flags.pending());
+        saveSource(batch, seen.source(), change.applied(), change.mapping(), flags, change.owners().changed(), businessAudit);
     }
 
     private void saveOwners(long issueId, OaIssueMerge.OwnerEdit owners) {
@@ -260,12 +273,12 @@ class OaIssueSyncApplier {
             ownersChanged = owners.changed();
         }
         batch.token().check();
-        if (!number.equals(issue.issueNo()) || lifecycle.changed(issue) || ownersChanged
-                || !Objects.equals(expected.date(), issue.expectedCompletionDate())) {
+        boolean businessAudit = !number.equals(issue.issueNo()) || lifecycle.changed(issue) || ownersChanged
+                || !Objects.equals(expected.date(), issue.expectedCompletionDate());
+        if (businessAudit) {
             issues.updateFrozenFromOa(batch.actor(), issue, number, expected.date(), lifecycle, batch.runId());
         }
-        sources.save(false, issue.id(), batch.item(), batch.hash(), source.applied(), mapping, flags, batch.replay());
-        sources.count(batch.runId(), Result.UPDATED, flags.pending());
+        saveSource(batch, source, source.applied(), mapping, flags, ownersChanged, businessAudit);
     }
 
     private static FrozenExpected frozenExpected(Item item, Stored issue, Source source, Status target) {
@@ -284,12 +297,30 @@ class OaIssueSyncApplier {
         var expected = frozenExpected(batch.item(), issue, source, issue.status());
         var flags = source.flags().withConflict(expected.conflict());
         batch.token().check();
-        if (!Objects.equals(expected.date(), issue.expectedCompletionDate())) {
+        boolean businessAudit = !Objects.equals(expected.date(), issue.expectedCompletionDate());
+        if (businessAudit) {
             var preserved = preserveLifecycle(issue, false);
             issues.updateFrozenFromOa(batch.actor(), issue, issue.issueNo(), expected.date(), preserved, batch.runId());
         }
-        sources.save(false, issue.id(), batch.item(), batch.hash(), source.applied(), expected.mapping(), flags, batch.replay());
+        saveSource(batch, source, source.applied(), expected.mapping(), flags, false, businessAudit);
+    }
+
+    private void saveSource(BatchItem batch, Source before, Applied applied, Mapping mapping, Flags flags,
+                            boolean ownersChanged, boolean businessAudit) {
+        sources.save(false, before.issueId(), batch.item(), batch.hash(), applied, mapping, flags, batch.replay());
+        if (!businessAudit) {
+            var changes = EnumSet.noneOf(OaChange.class);
+            if (ownersChanged) changes.add(OaChange.OWNERS);
+            if (!before.hash().equals(batch.hash()) || !Objects.equals(before.applied(), applied)
+                    || !before.mapping().equals(mapping) || !before.currentMapping()) changes.add(OaChange.SOURCE);
+            if (!before.flags().equals(flags)) changes.add(OaChange.REVIEW_FLAGS);
+            if (!changes.isEmpty()) auditMissingChange(batch, before.issueId(), changes);
+        }
         sources.count(batch.runId(), Result.UPDATED, flags.pending());
+    }
+
+    private void auditMissingChange(BatchItem batch, long issueId, Set<OaChange> changes) {
+        audit.record(batch.actor().id(), "ISSUE", issueId, "OA_UPDATE", SecurityAuditEvents.oaSummary(batch.runId(), changes));
     }
 
     private static OaIssueLifecycle lifecycle(BatchItem batch, Seen seen) {

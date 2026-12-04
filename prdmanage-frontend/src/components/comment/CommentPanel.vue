@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { commentApi, type CommentRecord, type CommentSegment, type CommentTarget } from '../../api/comment'
 import { useSessionStore } from '../../stores/session'
 import { describeError } from '../../composables/useFormFeedback'
@@ -40,6 +40,7 @@ const uploading = ref(false)
 const sendError = ref('')
 const anchorError = ref('')
 const highlighted = ref('')
+const firstPageReady = ref(false)
 const deleteOpen = ref(false)
 const deleting = ref(false)
 const deleteError = ref('')
@@ -110,24 +111,26 @@ async function toggle(comment: CommentRecord) {
   if (!pageFor(comment.id).loaded) await loadPage(comment.id)
 }
 
-async function locate() {
-  if (!props.anchorId) return
+async function locate(id: string, current: () => boolean) {
   try {
-    const result = await commentApi.anchor(props.target, props.targetId, props.anchorId)
+    const result = await commentApi.anchor(props.target, props.targetId, id)
+    if (!current()) return
     const path = [...result.ancestors, result.comment]
     await Promise.all(path.map(comment => comment.parentId && !pageFor(comment.parentId).loaded
       ? loadPage(comment.parentId) : Promise.resolve()))
+    if (!current()) return
     for (const comment of path) {
       merge(pageFor(comment.parentId), [comment], comment.parentId)
       if (comment.id !== result.comment.id) expanded.add(comment.id)
     }
     highlighted.value = result.comment.id
     await nextTick()
+    if (!current()) return
     const element = document.getElementById('prd-comment-' + result.comment.id)
     element?.scrollIntoView({ block: 'center' })
     element?.focus({ preventScroll: true })
   } catch {
-    anchorError.value = '内容已不可访问'
+    if (current()) anchorError.value = '内容已不可访问'
   }
 }
 
@@ -240,7 +243,15 @@ async function remove() {
 
 onMounted(async () => {
   await loadPage(null)
-  await locate()
+  firstPageReady.value = true
+})
+watch([firstPageReady, () => props.anchorId], ([ready, id], _, onCleanup) => {
+  anchorError.value = ''
+  highlighted.value = ''
+  if (!ready || !id) return
+  let active = true
+  onCleanup(() => { active = false })
+  void locate(id, () => active && props.anchorId === id)
 })
 </script>
 

@@ -1,10 +1,16 @@
 <script setup lang="ts">
+import { useRouter, type LocationQueryRaw } from 'vue-router'
 import type { Task } from '../../api/rd'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import RecordLink from '../../components/common/RecordLink.vue'
 import TaskPredecessors from './TaskPredecessors.vue'
 import { taskStatuses } from './presentation'
-defineProps<{ task: Task }>()
+const props = defineProps<{ task: Task; from?: string }>()
+const router = useRouter()
+function detailLink(path: string, query: LocationQueryRaw = {}) {
+  if (props.from && router.resolve(props.from).path === path) return null
+  return router.resolve({ path, query: { ...query, from: props.from } }).fullPath
+}
 </script>
 <template>
   <dl class="record-details">
@@ -13,9 +19,10 @@ defineProps<{ task: Task }>()
     <dt>顺序号</dt><dd class="mono">{{ task.sortOrder }}</dd>
     <dt>前置任务</dt><dd><TaskPredecessors :items="task.predecessors" /></dd>
     <dt>状态</dt><dd><BusinessStatus :status="task.status" :labels="taskStatuses" :archived="task.archived" /> <strong v-if="task.overdue" class="required">已逾期</strong></dd>
-    <dt>研发项目</dt><dd><RecordLink :to="'/rd-projects/' + task.projectId + '?tab=tasks'" :label="task.projectName" /></dd>
+    <dt>研发项目</dt><dd><RecordLink :to="task.projectName ? detailLink('/rd-projects/' + task.projectId, { tab: 'tasks' }) : null"
+      :label="task.projectName" /></dd>
     <dt>任务包</dt><dd>{{ task.packageName || '—' }}</dd>
-    <dt>来源工单</dt><dd><RecordLink :to="task.sourceIssueId ? '/issues/' + task.sourceIssueId : null"
+    <dt>来源工单</dt><dd><RecordLink :to="task.sourceIssueId ? detailLink('/issues/' + task.sourceIssueId) : null"
       :label="[task.sourceIssueNo, task.sourceIssueTitle].filter(Boolean).join(' ') || null" /></dd>
     <dt>责任人</dt><dd>{{ task.ownerNames || '—' }}</dd>
     <dt>协助人</dt><dd>{{ task.assistants.map(person => person.displayName).join('、') || '—' }}</dd>

@@ -3,6 +3,8 @@ package com.prdmanage.module.presales;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.Result;
+import com.prdmanage.module.system.SecurityAuditEvents;
+import com.prdmanage.module.system.SecurityAuditEvents.FailureSource;
 import com.prdmanage.module.issue.IssueChecks;
 import com.prdmanage.module.issue.OaSyncFailureExport;
 import com.prdmanage.module.issue.OaSyncRunMapper;
@@ -39,7 +41,11 @@ class OaPresalesSyncController {
     private final OaSyncFailureExport failures;
     private final OaPresalesSettingsService settings;
 
-    OaPresalesSyncController(OaPresalesSyncRunService runs, OaPresalesSettingsService settings) {
+    private final SecurityAuditEvents audit;
+
+    OaPresalesSyncController(OaPresalesSyncRunService runs, OaPresalesSettingsService settings,
+                             SecurityAuditEvents audit) {
+        this.audit = audit;
         this.runs = runs;
         this.failures = runs.failureExport();
         this.settings = settings;
@@ -79,8 +85,10 @@ class OaPresalesSyncController {
     }
 
     @GetMapping("/runs/{runId}/failures.xlsx")
-    ResponseEntity<StreamingResponseBody> download(@PathVariable String runId) {
-        var snapshot = failures.requireExportable(IssueChecks.id(runId, "runId"));
+    ResponseEntity<StreamingResponseBody> download(@PathVariable String runId, @AuthenticationPrincipal CurrentUser actor) {
+        long id = IssueChecks.id(runId, "runId");
+        var snapshot = failures.requireExportable(id);
+        audit.failureExport(actor.id(), FailureSource.PRESALES_OA_SYNC_RUN, id);
         return ResponseEntity.ok().contentType(XLSX).cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename("oa-presales-sync-" + runId + "-failures.xlsx").build().toString())

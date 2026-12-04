@@ -1,4 +1,3 @@
-import { downloadBlob } from '../../utils/blob'
 import { ganttColumns, ganttDate, ganttFontFamily, ganttHeaderHeight, ganttLineHeight, ganttTableWidth } from './ganttModel'
 import type { GanttModel, GanttRow } from './ganttModel'
 
@@ -181,9 +180,8 @@ function blobFromCanvas(canvas: HTMLCanvasElement, type: 'image/png' | 'image/jp
   }, type, 0.95))
 }
 
-export async function exportGanttPng(model: GanttModel, palette: Palette, filename: string) {
-  const image = await blobFromCanvas(renderCanvas(model, palette, model.rows), 'image/png')
-  downloadBlob(image, `${filename}.png`)
+export function createGanttPng(model: GanttModel, palette: Palette) {
+  return blobFromCanvas(renderCanvas(model, palette, model.rows), 'image/png')
 }
 
 interface PageImage {
@@ -241,7 +239,7 @@ class PdfWriter {
   }
 }
 
-export async function exportGanttPdf(model: GanttModel, palette: Palette, filename: string) {
+export async function createGanttPdf(model: GanttModel, palette: Palette) {
   const width = Math.max(842, Math.min(1728, Math.ceil(size(model) * 0.8)))
   const height = Math.round(width * 595 / 842)
   const sections = pages(model, width, height)
@@ -256,7 +254,7 @@ export async function exportGanttPdf(model: GanttModel, palette: Palette, filena
     canvas.width = 0
     pdfPage(writer, { width: imageWidth, height: imageHeight, image: await blob.arrayBuffer() }, index, width, height)
   }
-  downloadBlob(writer.finish(), `${filename}.pdf`)
+  return writer.finish()
 }
 
 function svgElement<K extends keyof SVGElementTagNameMap>(parent: SVGElement, tag: K, attributes: Record<string, string | number>) {

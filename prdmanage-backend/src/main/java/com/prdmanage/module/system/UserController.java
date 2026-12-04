@@ -72,8 +72,9 @@ class UserController {
     @PostMapping
     ResponseEntity<Result<User>> create(@Valid @RequestBody UserCreate data,
                                         @AuthenticationPrincipal CurrentUser actor) {
+        var employment = UserEmployment.DEFAULT.merge(data.employmentStatus(), data.hireDate(), data.departureDate());
         String adminNumber = Boolean.TRUE.equals(data.systemAdmin()) ? numbers.next(SequenceKey.OA_USER) : null;
-        return sensitive(service.create(data, actor.id(), adminNumber));
+        return sensitive(service.create(data, actor.id(), adminNumber, employment));
     }
 
     @PutMapping("/{id}")

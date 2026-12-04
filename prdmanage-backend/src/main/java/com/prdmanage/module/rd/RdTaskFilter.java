@@ -15,7 +15,7 @@ record RdTaskFilter(String q, Long projectId, Long packageId, Long ownerId, Set<
                     LocalDate plannedEndBefore, boolean mine, boolean includeArchived,
                     boolean overdue, boolean superOverdue, LocalDate completedFrom, LocalDate completedTo,
                     Long participantId, Role participantRole, boolean unpackaged, boolean unassignedOwner,
-                    boolean visibleProjectOnly, boolean activeProjectOnly) {
+                    boolean visibleProjectOnly, boolean activeProjectOnly, boolean abnormalOnly) {
     RdTaskFilter {
         statuses = Set.copyOf(statuses);
         if (RdChecks.after(completedFrom, completedTo)) {
@@ -25,7 +25,13 @@ record RdTaskFilter(String q, Long projectId, Long packageId, Long ownerId, Set<
 
     static RdTaskFilter gantt(long projectId, Long packageId) {
         return new RdTaskFilter(null, projectId, packageId, null, Set.of(), null, false, true,
-                false, false, null, null, null, null, false, false, false, false);
+                false, false, null, null, null, null, false, false, false, false, false);
+    }
+
+    static boolean parseAbnormalOnly(String value) {
+        if ("true".equalsIgnoreCase(value)) return true;
+        if ("false".equalsIgnoreCase(value)) return false;
+        throw RdChecks.field("abnormalOnly", "请提供布尔筛选值");
     }
 
     static Set<TaskStatus> parseStatuses(String value) {
@@ -50,7 +56,7 @@ record RdTaskFilter(String q, Long projectId, Long packageId, Long ownerId, Set<
                 RdQueries.date(input, "completedTo"), RdQueries.id(input, "participantId"),
                 RdQueries.enumValue(input, "participantRole", Role.class), RdQueries.flag(input, "unpackaged"),
                 RdQueries.flag(input, "unassignedOwner"), RdQueries.flag(input, "visibleProjectOnly"),
-                RdQueries.flag(input, "activeProjectOnly"));
+                RdQueries.flag(input, "activeProjectOnly"), RdQueries.flag(input, "abnormalOnly"));
     }
 
     RdQueries query(CurrentUser actor, ObjectAccessService access, LocalDate businessDate, int superOverdueDays) {
@@ -71,6 +77,7 @@ record RdTaskFilter(String q, Long projectId, Long packageId, Long ownerId, Set<
             query.where("t.status IN (:statuses)", "statuses", statuses.stream().map(TaskStatus::name).toList());
         }
         if (plannedEndBefore != null) query.where("t.planned_end_date<:before", "before", plannedEndBefore);
+        if (abnormalOnly) query.where(RdTaskSql.ABNORMAL);
         workDates(query, businessDate, superOverdueDays);
         people(query, actor);
         return query;

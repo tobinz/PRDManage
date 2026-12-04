@@ -4,6 +4,7 @@ import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { overviewApi, type AlertPeopleFilter, type Alerts, type Cockpit, type ProjectFilter, type ProjectOption } from '../../api/overview'
 import ListPager from '../../components/common/ListPager.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import PageSectionNav from '../../components/common/PageSectionNav.vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { PAGE_SIZES } from '../../composables/useListState'
 import { useSessionStore } from '../../stores/session'
@@ -39,6 +40,15 @@ const projectName = computed(() => {
     ? selectedProject.value?.name : undefined
 })
 const isAlerts = computed(() => route.query.view === 'alerts' || route.query.tab === 'alerts')
+const showRd = computed(() => session.can('RD_TASK', 'VIEW'))
+const showPresales = computed(() => !!session.user?.systemAdmin)
+const sections = computed(() => [
+  { headingId: 'cockpit-issue-heading', label: '需求与 Bug 逾期与趋势' },
+  ...(showRd.value ? [{ headingId: 'cockpit-rd-heading', label: '研发任务逾期与趋势' }] : []),
+  ...(showPresales.value ? [{ headingId: 'cockpit-presales-heading', label: '售前支持趋势分析' }] : []),
+  { headingId: 'cockpit-member-heading', label: '成员在办负荷',
+    available: !!summary.value && (loading.value || !failure.value) },
+])
 const date = computed(() => (isAlerts.value ? alerts.value : summary.value)?.businessDate)
 const category = computed(() => typeof route.query.category === 'string' ? route.query.category : 'ALL')
 const type = computed(() => typeof route.query.objectType === 'string' ? route.query.objectType : '')
@@ -86,10 +96,8 @@ async function load() {
         pageNum: pageNum.value, pageSize: pageSize.value })
       if (!isCurrent(request)) return
       const last = Math.max(1, Math.ceil(result.page.total / pageSize.value))
-      if (pageNum.value > last) {
-        alerts.value = undefined
-        void changePage(last)
-      } else alerts.value = result
+      if (pageNum.value > last) void changePage(last)
+      else alerts.value = result
     } else {
       const result = await overviewApi.cockpit(project.value)
       if (isCurrent(request)) summary.value = result
@@ -145,7 +153,7 @@ function changePage(page: number) {
 </script>
 
 <template>
-  <div class="actions page-actions">
+  <div id="cockpit-top" class="actions page-actions" role="group" aria-label="驾驶舱概览" tabindex="-1">
     <span v-if="date" class="overview-date">{{ date }}</span>
     <ProjectPicker :project="project" :project-name="projectName" @select="pickProject" @forbidden="exitForbidden" />
     <button type="button" class="button" @click="refresh">刷新</button>
@@ -154,16 +162,17 @@ function changePage(page: number) {
     <button type="button" class="button" :aria-pressed="!isAlerts" :class="{ active: !isAlerts }" @click="chooseView('overview')">管理概览</button>
     <button type="button" class="button" :aria-pressed="isAlerts" :class="{ active: isAlerts }" @click="chooseView('alerts')">预警视图</button>
   </nav>
+  <PageSectionNav v-if="!isAlerts && !forbidden" label="驾驶舱页内导航" top-id="cockpit-top" :sections="sections" />
   <CockpitOverview v-if="!isAlerts && !forbidden" :data="summary" :project="project" :from="$route.fullPath" :loading="loading"
     :failure="failure" @alerts="chooseAlerts" @retry="load">
     <IssueCockpitPanel :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
       @alerts="showOverdueIssues" @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
-    <RdTaskCockpitPanel v-if="session.can('RD_TASK', 'VIEW')" :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
+    <RdTaskCockpitPanel v-if="showRd" :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
       @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
-    <PresalesCockpitPanel v-if="session.user?.systemAdmin" :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
+    <PresalesCockpitPanel v-if="showPresales" :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
       @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
   </CockpitOverview>
-  <LoadFeedback v-else-if="!forbidden" :loading="loading" :failure="failure" @retry="load">
+  <LoadFeedback v-else-if="!forbidden" preserve :loading="loading" :failure="failure" @retry="load">
     <template v-if="alerts">
       <section class="overview-cards" aria-label="预警类别">
         <button v-for="card in alertCards" :key="card.key"

@@ -5,6 +5,7 @@ import type { RoleOption } from './role'
 
 export type EnabledStatus = 'ACTIVE' | 'DISABLED'
 export type AccountStatus = EnabledStatus
+export type EmploymentStatus = 'IN_SERVICE' | 'LEFT'
 
 export interface Page<T> {
   items: T[]
@@ -58,17 +59,26 @@ export interface UserWrite {
   systemAdmin: boolean
   version?: EntityVersion
   roleIds?: EntityId[]
+  employmentStatus?: EmploymentStatus
+  hireDate?: string | null
+  departureDate?: string | null
 }
 export interface UserCreate extends Omit<UserWrite, 'version'> {
   initialPassword: string
 }
-export interface User extends Versioned, Omit<UserWrite, 'version' | 'jobTitle' | 'phone' | 'email' | 'roleIds'> {
+export interface User extends Versioned {
   userNo: string
+  displayName: string
+  departmentId: EntityId
   departmentName: string
   jobTitle: string | null
   phone: string | null
   email: string | null
   status: AccountStatus
+  systemAdmin: boolean
+  employmentStatus: EmploymentStatus
+  hireDate: string | null
+  departureDate: string | null
   passwordSet: boolean
   directRoles: RoleOption[]
   inheritedRoles: RoleOption[]

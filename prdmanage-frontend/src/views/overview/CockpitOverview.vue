@@ -35,7 +35,7 @@ function issues(active: boolean, module?: string | null) {
 </script>
 
 <template>
-  <LoadFeedback :loading="loading" :failure="failure" @retry="emit('retry')">
+  <LoadFeedback preserve :loading="loading" :failure="failure" @retry="emit('retry')">
     <template v-if="data">
       <section class="overview-cards" aria-label="管理指标">
         <button type="button" class="surface overview-card" @click="emit('alerts', 'OVERDUE', 'TASKS')">
@@ -68,9 +68,24 @@ function issues(active: boolean, module?: string | null) {
     </template>
   </LoadFeedback>
   <slot />
-  <div v-if="data && !loading && !failure" class="charts">
+  <div v-if="data && (loading || !failure)" class="charts">
     <section class="surface overview-panel">
-      <header class="overview-panel-header"><h2>成员在办负荷</h2><span class="overview-date">执行中的任务</span></header>
+      <header class="overview-panel-header"><h2>产品模块活跃 Bug</h2><span class="overview-date">未关闭 Bug</span></header>
+      <ul v-if="data.bugsByModule.length" class="chart-list">
+        <li v-for="row in data.bugsByModule" :key="row.moduleItemId ?? 'unclassified'" class="chart-row">
+          <RouterLink :to="issues(true, row.moduleItemId)">{{ row.moduleName }}</RouterLink>
+          <div class="tracks"><RouterLink class="segment normal" :to="issues(true, row.moduleItemId)"
+            :style="{ width: row.count * 100 / maxBugs + '%' }" :aria-label="row.moduleName + '活跃 Bug'" /></div>
+          <span>{{ row.count }}</span>
+        </li>
+      </ul>
+      <p v-else class="overview-empty">暂无活跃 Bug</p>
+    </section>
+    <section class="surface overview-panel" aria-labelledby="cockpit-member-heading">
+      <header class="overview-panel-header">
+        <h2 id="cockpit-member-heading" class="overview-section-heading" tabindex="-1">成员在办负荷</h2>
+        <span class="overview-date">执行中的任务</span>
+      </header>
       <ul v-if="data.memberLoad.length" class="chart-list">
         <li v-for="row in data.memberLoad" :key="row.ownerId" class="chart-row">
           <span>{{ row.displayName }}</span>
@@ -97,25 +112,13 @@ function issues(active: boolean, module?: string | null) {
       <p v-if="data.memberLoad.length" class="legend"><span>● 研发</span><span v-if="hasDelivery" class="integrationTask">● 交付</span>
         <span class="late">▧ 已逾期</span></p>
     </section>
-    <section class="surface overview-panel">
-      <header class="overview-panel-header"><h2>产品模块活跃 Bug</h2><span class="overview-date">未关闭 Bug</span></header>
-      <ul v-if="data.bugsByModule.length" class="chart-list">
-        <li v-for="row in data.bugsByModule" :key="row.moduleItemId ?? 'unclassified'" class="chart-row">
-          <RouterLink :to="issues(true, row.moduleItemId)">{{ row.moduleName }}</RouterLink>
-          <div class="tracks"><RouterLink class="segment normal" :to="issues(true, row.moduleItemId)"
-            :style="{ width: row.count * 100 / maxBugs + '%' }" :aria-label="row.moduleName + '活跃 Bug'" /></div>
-          <span>{{ row.count }}</span>
-        </li>
-      </ul>
-      <p v-else class="overview-empty">暂无活跃 Bug</p>
-    </section>
   </div>
 </template>
 <style scoped src="./overview.css"></style>
 <style scoped>
 .metric-link { text-decoration: none; }
 .metric-link:hover { border-color: var(--accent); }
-.charts { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 16px; }
+.charts { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); margin-top: 16px; }
 .chart-list { padding: 0 16px; margin: 0; list-style: none; }
 .chart-row { display: grid; grid-template-columns: minmax(75px, 25%) minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 33px; }
 .tracks { display: flex; height: 11px; }
@@ -125,5 +128,4 @@ function issues(active: boolean, module?: string | null) {
 .legend .integrationTask { color: var(--success); }
 .legend { display: flex; gap: 12px; margin: 12px 16px; color: var(--accent); }
 .source-totals { display: grid; font-size: 12px; }
-@media(max-width: 960px) { .charts { grid-template-columns: 1fr; } }
 </style>

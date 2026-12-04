@@ -11,9 +11,14 @@ import com.prdmanage.module.issue.OaWorkflowClient.Token;
 import com.prdmanage.module.presales.OaPresalesBatch.Item;
 import com.prdmanage.module.presales.OaPresalesSourceMapper.Source;
 import com.prdmanage.module.presales.PresalesMapper.Stored;
+import com.prdmanage.module.system.OperationAudit;
+import com.prdmanage.module.system.SecurityAuditEvents;
+import com.prdmanage.module.system.SecurityAuditEvents.OaChange;
 import java.sql.SQLException;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,16 +40,18 @@ class OaPresalesSyncApplier {
     private final OaIssueReferences references;
     private final OaPresalesMerge merge;
     private final TransactionTemplate writes;
+    private final OperationAudit audit;
 
     OaPresalesSyncApplier(PresalesMapper supports, PresalesRelations relations, PresalesService service,
                           OaPresalesSourceMapper sources, OaIssueReferences references,
-                          OaPresalesMerge merge, TransactionTemplate transaction) {
+                          OaPresalesMerge merge, TransactionTemplate transaction, OperationAudit audit) {
         this.supports = supports;
         this.relations = relations;
         this.service = service;
         this.sources = sources;
         this.references = references;
         this.merge = merge;
+        this.audit = audit;
         writes = new TransactionTemplate(transaction.getTransactionManager());
         writes.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -109,13 +116,29 @@ class OaPresalesSyncApplier {
                 : merge.merge(input.actor(), input.cache(), input.item(), seen.support(), seen.source(),
                         project, currentOwners, prepared, number);
         input.token().check();
-        boolean insert = seen.support() == null;
-        long id = insert ? service.createFromOa(input.actor(), change.write(), input.run()) : seen.support().id();
-        if (frozen) service.updateFrozenFromOa(input.actor(), seen.support(), change.write(), input.run());
-        else if (!insert) service.updateFromOa(input.actor(), seen.support(), change.write(), input.run());
+        save(input, seen, change, frozen);
+    }
+
+    private void save(Input input, Seen seen, OaPresalesMerge.Change change, boolean frozen) {
+        var support = seen.support();
+        boolean insert = support == null;
+        long id = insert ? service.createFromOa(input.actor(), change.write(), input.run()) : support.id();
+        boolean businessAudit = insert || (frozen
+                ? service.updateFrozenFromOa(input.actor(), support, change.write(), input.run())
+                : service.updateFromOa(input.actor(), support, change.write(), input.run()));
         sources.save(insert, id, input.item(), input.hash(), change.applied(), change.mapping(),
                 change.pendingCustomer(), change.pendingConflict());
+        if (!businessAudit) auditSourceChange(input, seen.source(), change);
         input.runs().count(input.run(), insert ? CREATED : UPDATED, change.pendingCustomer() || change.pendingConflict());
+    }
+
+    private void auditSourceChange(Input input, Source before, OaPresalesMerge.Change change) {
+        var kinds = EnumSet.noneOf(OaChange.class);
+        if (!before.hash().equals(input.hash()) || !before.applied().equals(change.applied())
+                || !before.mapping().equals(change.mapping())) kinds.add(OaChange.SOURCE);
+        if (before.pendingCustomer() != change.pendingCustomer() || before.pendingConflict() != change.pendingConflict()
+                || before.reviewedHash() != null) kinds.add(OaChange.REVIEW_FLAGS);
+        if (!kinds.isEmpty()) auditMissingChange(input, before.supportId(), kinds);
     }
 
     private void countUnchanged(Input input, Seen seen) {
@@ -123,8 +146,15 @@ class OaPresalesSyncApplier {
         var support = seen.support();
         var owners = relations.owners(support.id());
         boolean unreviewed = !input.hash().equals(source.reviewedHash()) && sources.hasManualDivergence(support, owners, source);
-        if (unreviewed) sources.flagManualDivergence(support.id());
+        if (unreviewed && sources.flagManualDivergence(support.id())) {
+            auditMissingChange(input, support.id(), Set.of(OaChange.REVIEW_FLAGS));
+        }
         input.runs().count(input.run(), UNCHANGED, unreviewed || source.pending());
+    }
+
+    private void auditMissingChange(Input input, long supportId, Set<OaChange> changes) {
+        audit.record(input.actor().id(), "PRESALES_SUPPORT", supportId, "OA_UPDATE",
+                SecurityAuditEvents.oaSummary(input.run(), changes));
     }
 
     private void verify(Item item, Seen seen) {

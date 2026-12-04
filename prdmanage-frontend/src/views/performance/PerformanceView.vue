@@ -7,6 +7,7 @@ import ExportDialog from '../../components/common/ExportDialog.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
 import { useListState } from '../../composables/useListState'
+import { usePageReturn } from '../../composables/usePageReturn'
 import { useSessionStore } from '../../stores/session'
 import PerformanceIssueDrawer from './PerformanceIssueDrawer.vue'
 import ScoreDetailDrawer from './ScoreDetailDrawer.vue'
@@ -41,8 +42,25 @@ const canExport = computed(() => session.can('PERFORMANCE', 'EXPORT'))
 const exportOpen = ref(false)
 const scoreOpen = ref(false)
 const issueOpen = ref(false)
-const selectedPerson = ref<PerformanceRow>()
+const selectedPerson = ref<Pick<PerformanceRow, 'userId' | 'displayName'>>()
 const selectedMetric = ref<PerformanceMetric>()
+const selectedMonth = ref('')
+
+usePageReturn('performance-detail', 'performance', () => {
+  if (!selectedPerson.value) return
+  if (scoreOpen.value) return { id: selectedPerson.value.userId, context: [selectedMonth.value] }
+  if (issueOpen.value && selectedMetric.value) {
+    return { id: selectedPerson.value.userId, context: [selectedMonth.value, selectedMetric.value] }
+  }
+}, drawer => {
+  const [month, metric] = drawer.context ?? []
+  if (!isMonth(month) || (metric && !Object.hasOwn(performanceMetrics, metric))) return
+  selectedPerson.value = rows.value.find(row => row.userId === drawer.id) ?? { userId: drawer.id, displayName: '' }
+  selectedMonth.value = month
+  selectedMetric.value = metric as PerformanceMetric | undefined
+  issueOpen.value = Boolean(metric)
+  scoreOpen.value = !metric
+})
 
 function location(values: typeof defaults) {
   return { path: route.path, query: {
@@ -65,11 +83,13 @@ function apply(values = state.draft) {
 function showIssues(person: PerformanceRow, metric: PerformanceMetric) {
   selectedPerson.value = person
   selectedMetric.value = metric
+  selectedMonth.value = state.filters.month
   issueOpen.value = true
 }
 
 function showScore(person: PerformanceRow) {
   selectedPerson.value = person
+  selectedMonth.value = state.filters.month
   scoreOpen.value = true
 }
 
@@ -128,9 +148,9 @@ onMounted(() => {
   <ExportDialog v-if="canExport" v-model="exportOpen" resource="performance" :filters="filters"
     :page-num="state.pageNum" :page-size="state.pageSize" />
   <PerformanceIssueDrawer v-if="issueOpen && selectedPerson && selectedMetric" v-model="issueOpen" class="performance-drawer"
-    :person="selectedPerson" :metric="selectedMetric" :month="filters.month" :from="route.fullPath" />
+    :person="selectedPerson" :metric="selectedMetric" :month="selectedMonth" :from="route.fullPath" />
   <ScoreDetailDrawer v-if="scoreOpen && selectedPerson" v-model="scoreOpen" class="performance-drawer"
-    :person="selectedPerson" :month="filters.month" :from="route.fullPath" />
+    :person="selectedPerson" :month="selectedMonth" :from="route.fullPath" />
 </template>
 
 <style scoped>

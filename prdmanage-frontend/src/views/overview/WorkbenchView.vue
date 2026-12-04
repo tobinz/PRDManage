@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { overviewApi, type Todo, type Workbench } from '../../api/overview'
 import ListPager from '../../components/common/ListPager.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import PageSectionNav from '../../components/common/PageSectionNav.vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { useListState } from '../../composables/useListState'
 import { useSessionStore } from '../../stores/session'
@@ -17,6 +18,14 @@ const data = ref<Workbench>()
 const failure = ref('')
 const loading = ref(false)
 const panelRefresh = ref(0)
+const showIssues = computed(() => session.can('ISSUE', 'VIEW'))
+const showPresales = computed(() => session.can('PRESALES_SUPPORT', 'VIEW'))
+const showRd = computed(() => session.can('RD_PROJECT', 'VIEW') && session.can('RD_TASK', 'VIEW'))
+const sections = computed(() => [
+  ...(showIssues.value ? [{ headingId: 'workbench-issue-heading', label: '需求与 Bug 工单统计' }] : []),
+  ...(showPresales.value ? [{ headingId: 'workbench-presales-heading', label: '售前技术支持统计' }] : []),
+  ...(showRd.value ? [{ headingId: 'workbench-rd-heading', label: '研发项目与任务进度统计' }] : []),
+])
 let generation = 0
 
 async function load() {
@@ -66,17 +75,18 @@ function dueText(row: Todo) {
 </script>
 
 <template>
-  <div class="actions page-actions">
+  <div id="workbench-top" class="actions page-actions" role="group" aria-label="工作台概览" tabindex="-1">
     <span v-if="data" class="overview-date">{{ data.businessDate }}</span>
     <button type="button" class="button" @click="refresh">刷新</button>
   </div>
+  <PageSectionNav label="工作台页内导航" top-id="workbench-top" :sections="sections" />
   <section class="overview-cards" aria-label="待办筛选">
     <button v-for="card in cards" :key="card.label" class="surface overview-card" type="button"
       :aria-pressed="card.duty === state.filters.duty && card.due === state.filters.due" @click="selectCard(card)">
       <span>{{ card.label }}</span><strong>{{ card.count ?? '—' }}</strong>
     </button>
   </section>
-  <LoadFeedback :loading="loading" :failure="failure" @retry="load">
+  <LoadFeedback preserve :loading="loading" :failure="failure" @retry="load">
     <div v-if="data" class="workbench-grid">
       <section class="surface overview-panel">
         <header class="overview-panel-header"><h2>我的待办</h2>
@@ -129,9 +139,9 @@ function dueText(row: Todo) {
       </aside>
     </div>
   </LoadFeedback>
-  <WorkbenchIssuePanel v-if="session.can('ISSUE', 'VIEW')" :refresh-key="panelRefresh" />
-  <WorkbenchPresalesPanel v-if="session.can('PRESALES_SUPPORT', 'VIEW')" :refresh-key="panelRefresh" />
-  <WorkbenchRdPanel v-if="session.can('RD_PROJECT', 'VIEW') && session.can('RD_TASK', 'VIEW')" :refresh-key="panelRefresh" />
+  <WorkbenchIssuePanel v-if="showIssues" :refresh-key="panelRefresh" />
+  <WorkbenchPresalesPanel v-if="showPresales" :refresh-key="panelRefresh" />
+  <WorkbenchRdPanel v-if="showRd" :refresh-key="panelRefresh" />
 </template>
 
 <style scoped src="./overview.css"></style>

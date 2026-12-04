@@ -4,11 +4,14 @@ import { integrationApi, type IntegrationProject } from '../../api/integration'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { describeError } from '../../composables/useFormFeedback'
+import { useDrawerReturn } from '../../composables/usePageReturn'
 import { ApiError } from '../../utils/http'
 import IntegrationProjectInfo from './IntegrationProjectInfo.vue'
 
-const props = defineProps<{ projectId: string | null; from?: string }>()
+const props = defineProps<{ projectId: string | null; from?: string; restorationKey?: string }>()
 const open = defineModel<boolean>({ required: true })
+const currentId = useDrawerReturn(props.restorationKey ?? 'integration-project-overview', 'integration-project',
+  open, () => props.projectId)
 const project = ref<IntegrationProject>()
 const loading = ref(false)
 const failure = ref('')
@@ -16,7 +19,7 @@ let generation = 0
 
 async function load() {
   const request = ++generation
-  const id = props.projectId
+  const id = currentId()
   project.value = undefined
   failure.value = ''
   loading.value = open.value && id !== null
@@ -34,7 +37,7 @@ async function load() {
   }
 }
 
-watch([open, () => props.projectId], load, { immediate: true })
+watch([open, currentId], load, { immediate: true })
 onScopeDispose(() => { generation++ })
 </script>
 

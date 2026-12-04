@@ -12,6 +12,7 @@ import FormField from '../../components/common/FormField.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
 import ListPager from '../../components/common/ListPager.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { usePageReturn } from '../../composables/usePageReturn'
 import ModalPanel from '../../components/common/ModalPanel.vue'
 import StatusLabel from '../../components/common/StatusLabel.vue'
 import { describeError, useFormFeedback } from '../../composables/useFormFeedback'
@@ -36,6 +37,7 @@ const nameColumns = new Set([profile.titleKey, 'departmentName', 'parentId', 'le
 function columnClass(key: string) {
   if (kind === 'users' && key === 'displayName') return 'table-name user-name'
   if (kind === 'users' && key === 'departmentName') return 'table-name user-department'
+  if (key === 'hireDate' || key === 'departureDate') return 'table-date'
   if (nameColumns.has(key)) return 'table-name'
   return ['description', 'jobTitle', 'directRoles', 'roles'].includes(key) ? 'table-summary' : undefined
 }
@@ -162,6 +164,8 @@ async function openDetail(id: string) {
     if (request === drawerSeq) drawerLoading.value = false
   }
 }
+usePageReturn('system-record-overview', kind, () => drawerOpen.value && detailId.value
+  ? { id: detailId.value } : undefined, drawer => { void openDetail(drawer.id) })
 watch(drawerOpen, open => {
   if (!open) detail.value = undefined
 })
@@ -211,7 +215,6 @@ async function toggleItem(row: SystemRecord) {
   }
 }
 async function fullDetails() {
-  drawerOpen.value = false
   await router.push(`${base}/${detailId.value}`)
 }
 </script>
@@ -257,7 +260,7 @@ async function fullDetails() {
       </div>
       <span>共 {{ total }} 条</span>
     </header>
-    <LoadFeedback :loading="loading" :failure="failure" :empty="rows.length === 0" @retry="load">
+    <LoadFeedback preserve :loading="loading" :failure="failure" :empty="rows.length === 0" @retry="load">
       <div class="table-scroll">
         <table :class="{ 'users-table': kind === 'users' }">
           <thead><tr>

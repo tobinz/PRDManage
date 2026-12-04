@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { useListState } from '../../composables/useListState'
+import { usePageReady, useScrollRetention } from '../../composables/usePageReturn'
 
 type RecentPage = { recent: { total: number; pageSize: number } }
 
@@ -14,6 +15,8 @@ export function useWorkbenchProgress<T extends RecentPage, S extends string>(
   const failure = ref('')
   const sort = computed(() => state.sort === sorts[1] ? sorts[1] : sorts[0])
   let generation = 0
+  usePageReady(loading)
+  useScrollRetention(loading)
 
   async function load() {
     const request = ++generation

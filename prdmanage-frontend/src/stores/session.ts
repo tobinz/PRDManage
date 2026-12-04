@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { authApi, type Account, type Session } from '../api/auth'
 import { ApiError } from '../utils/http'
+import { usePageReturnStore } from './pageReturn'
 
 const tokenKey = 'prdmanage.session'
 interface SavedSession {
@@ -24,9 +25,11 @@ export const useSessionStore = defineStore('session', () => {
   const saved = ref(loadSaved())
   const user = ref<Account | null>(null)
   const generation = ref(0)
+  const pageReturn = usePageReturnStore()
   let verifying: Promise<void> | undefined
 
   function establish(session: Session) {
+    pageReturn.clear()
     generation.value++
     saved.value = { accessToken: session.accessToken, expiresAt: session.expiresAt }
     user.value = session.user
@@ -35,6 +38,7 @@ export const useSessionStore = defineStore('session', () => {
 
   function clear(token?: string) {
     if (token && saved.value?.accessToken !== token) return
+    pageReturn.clear()
     generation.value++
     saved.value = null
     user.value = null

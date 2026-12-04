@@ -117,7 +117,10 @@ class RdProjectImportIntegrationTest {
         jdbc.update("DELETE FROM t_rd_project_member");
         jdbc.update("UPDATE t_rd_project SET parent_id=NULL");
         jdbc.update("DELETE FROM t_rd_project");
-        jdbc.update("DELETE FROM t_operation_log WHERE action IN ('IMPORT_CREATE','IMPORT_UPDATE')");
+        jdbc.update("""
+                DELETE FROM t_operation_log WHERE action IN ('IMPORT_CREATE','IMPORT_UPDATE','IMPORT_RECALCULATE')
+                    OR target_type='RD_PROJECT_IMPORT_RUN'
+                """);
         jdbc.update("DELETE r FROM t_user_role r JOIN t_user u ON u.id=r.user_id WHERE NOT u.is_system_admin");
         jdbc.update("DELETE FROM t_user WHERE NOT is_system_admin");
         jdbc.update("DELETE FROM t_number_sequence WHERE sequence_key=?", "RD_PROJECT_" + clock.businessDate().getYear());
@@ -194,10 +197,13 @@ class RdProjectImportIntegrationTest {
     @Test @Order(2)
     void rejectsLimitsAndMixedUploadsBeforeAnyBatchWrite() throws Exception {
         int state = count("SELECT COUNT(*) FROM t_rd_project_import_run");
-        try (var paths = Files.walk(ORIGINALS)) {
-            var oversized = paths.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".bin")).findFirst().orElseThrow();
+        var oversized = Files.createTempFile("prd-rd-oversized-", ".bin");
+        try (var random = new RandomAccessFile(oversized.toFile(), "rw")) {
+            random.setLength(MAX + 1);
             assertThatThrownBy(() -> service.start(actor, part("file", SAMPLE), List.of(new DiskPart("attachments", oversized))))
                     .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.errorCode()).isEqualTo("PAYLOAD_TOO_LARGE"));
+        } finally {
+            Files.deleteIfExists(oversized);
         }
         var zip = zipEntry(MAX + 1, "oversized.bin");
         assertThat(zip.getSize()).isLessThan(MAX);
@@ -273,6 +279,15 @@ class RdProjectImportIntegrationTest {
                 .andExpect(request().asyncStarted()).andReturn();
         byte[] content = mvc.perform(asyncDispatch(request)).andExpect(status().isOk()).andReturn()
                 .getResponse().getContentAsByteArray();
+        assertThat(count("""
+                SELECT COUNT(*) FROM t_operation_log
+                WHERE target_type='RD_PROJECT_IMPORT_RUN' AND target_id=? AND action='START'
+                """, id)).isOne();
+        assertThat(count("""
+                SELECT COUNT(*) FROM t_operation_log
+                WHERE target_type='RD_PROJECT_IMPORT_RUN' AND target_id=? AND action='FAILURE_EXPORT_REQUESTED'
+                    AND change_summary->>'$.format'='XLSX' AND request_id IS NOT NULL
+                """, id)).isOne();
         try (var xlsx = new XSSFWorkbook(new ByteArrayInputStream(content))) {
             var sheet = xlsx.getSheetAt(0);
             assertThat(sheet.getLastRowNum()).isEqualTo(2);

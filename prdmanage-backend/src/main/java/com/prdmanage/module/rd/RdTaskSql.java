@@ -9,6 +9,19 @@ public final class RdTaskSql {
     public static final String END_DATE = "CASE WHEN t.status='COMPLETED' THEN " + COMPLETION_DATE
             + " WHEN t.status='CANCELLED' THEN COALESCE(" + auditDate("CANCEL") + ",t.actual_end_date) END";
 
+    static final String ABNORMAL = """
+            (NOT EXISTS (SELECT 1 FROM t_rd_task_participant owner WHERE owner.task_id=t.id AND owner.role='OWNER')
+             OR NOT EXISTS (SELECT 1 FROM t_rd_task_participant reviewer WHERE reviewer.task_id=t.id AND reviewer.role='REVIEWER')
+             OR t.planned_end_date IS NULL
+             OR (%s AND t.actual_end_date IS NOT NULL)
+             OR (t.status='COMPLETED' AND t.actual_end_date IS NULL)
+             OR (%s AND EXISTS (
+                 SELECT 1 FROM t_rd_task_participant participant LEFT JOIN t_user u ON u.id=participant.user_id
+                 WHERE participant.task_id=t.id AND participant.role IN ('OWNER','REVIEWER','ASSISTANT')
+                   AND (u.id IS NULL OR u.employment_status='LEFT')
+             )))
+            """.formatted(UNCOMPLETED, UNCOMPLETED).strip();
+
     static final String COUNTS = """
             COUNT(*) AS task_count,
             COUNT(CASE WHEN t.status='NOT_STARTED' THEN 1 END) AS not_started_count,

@@ -60,9 +60,9 @@ record OaIssueLifecycle(Status status, LocalDate actualCompletionDate, LocalDate
     }
 
     ObjectNode audit(long runId, Stored before) {
-        if (!changed(before)) return null;
-        return JsonNodeFactory.instance.objectNode()
-                .put("runId", Long.toString(runId))
+        var summary = JsonNodeFactory.instance.objectNode().put("runId", Long.toString(runId));
+        if (!changed(before)) return summary;
+        return summary
                 .put("statusBefore", before == null ? null : before.status().name())
                 .put("statusAfter", status.name())
                 .put("actualCompletionDateBefore", before == null ? null : dateText(before.actualCompletionDate()))

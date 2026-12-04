@@ -65,6 +65,9 @@
         "email": "电子邮箱",
         "password_hash": "用于认证的 BCrypt 口令哈希",
         "status": "人员账号启用状态",
+        "employment_status": "人员在职状态（在职或离职），独立于账号启停",
+        "hire_date": "人员入职日期，可留空",
+        "departure_date": "人员离职日期，仅离职人员可录入，可留空",
         "is_system_admin": "是否拥有系统管理员身份",
         "session_epoch": "认证会话代数，递增使旧会话失效"
       }
@@ -150,12 +153,12 @@
     },
     "t_operation_log": {
       "module": "组织与系统",
-      "description": "业务操作审计",
+      "description": "安全审核日志，采用创建时间和 ID 索引倒序分页",
       "columns": {
         "actor_id": "执行操作的用户 ID",
         "target_type": "关联业务对象类型",
         "target_id": "关联业务对象 ID",
-        "action": "业务操作编码",
+        "action": "认证、数据变更、同步或数据输出等审核动作编码",
         "change_summary": "审计记录的关键变更摘要（JSON）",
         "request_id": "用于关联链路日志的请求标识"
       }

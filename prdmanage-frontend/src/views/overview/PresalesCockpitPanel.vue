@@ -27,7 +27,7 @@ const dailySeries = computed(() => (metrics.value?.dailySeries ?? []).map(line =
 <template>
   <section class="surface overview-panel cockpit-trends" aria-label="售前技术支持 趋势分析" :aria-busy="loading">
     <header class="overview-panel-header">
-      <h2>售前技术支持 趋势分析</h2>
+      <h2 id="cockpit-presales-heading" class="overview-section-heading" tabindex="-1">售前技术支持 趋势分析</h2>
       <span v-if="metrics" class="overview-date">{{ metrics.businessDate }}</span>
     </header>
     <template v-if="metrics">

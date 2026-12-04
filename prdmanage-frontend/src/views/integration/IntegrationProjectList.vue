@@ -6,6 +6,8 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ExportDialog from '../../components/common/ExportDialog.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
@@ -34,6 +36,8 @@ const filters = computed<ProjectFilter>(() => ({
 const { rows, total, loading, failure, load } = useBusinessList(state, filters, integrationApi.projects)
 const selected = ref<IntegrationProject>()
 const drawer = ref(false)
+const drawerResult = useRecordDrawerReturn('integration-project-list-overview', 'integration-project', drawer, selected,
+  integrationApi.project)
 const exportOpen = ref(false)
 const checked = ref(new Set<string>())
 const mergeIds = ref<string[]>()
@@ -126,7 +130,9 @@ function mergeCompleted(result: ProjectMergeResult) {
   <IntegrationProjectMergeDialog v-if="mergeIds" :ids="mergeIds"
     @close="mergeIds = undefined" @completed="mergeCompleted" />
   <DetailsDrawer v-model="drawer" title="集成项目概览">
-    <IntegrationProjectInfo v-if="selected" :row="selected" />
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <IntegrationProjectInfo v-if="selected" :row="selected" />
+    </LoadFeedback>
     <template v-if="selected" #footer><RouterLink class="button primary" :to="link(selected)">查看详情</RouterLink></template>
   </DetailsDrawer>
   <ExportDialog v-model="exportOpen" resource="integration-projects" :filters="{ ...filters }" :sort="state.sort || undefined"

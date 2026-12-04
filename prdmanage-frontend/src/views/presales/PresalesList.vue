@@ -10,12 +10,14 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ExportDialog from '../../components/common/ExportDialog.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
 import PersonSelect from '../../components/common/PersonSelect.vue'
 import OwnerLinks from '../../components/common/OwnerLinks.vue'
 import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
-import { listDrillBack, useListReturn } from '../../composables/useListReturn'
+import { useListDrillBack, useListReturn } from '../../composables/useListReturn'
 import { useBusinessList } from '../../composables/useBusinessList'
 import { useListState } from '../../composables/useListState'
 import { useNotice } from '../../composables/useNotice'
@@ -31,12 +33,12 @@ import PresalesInfo from './PresalesInfo.vue'
 import { presalesDictionaries, presalesSorts, presalesStatuses } from './presentation'
 
 const route = useRoute()
-const returningToList = useListReturn(path => path.startsWith('/presales-supports/') || path.startsWith('/integration-projects/'))
+const returningToList = useListReturn()
 const session = useSessionStore()
 const { notify } = useNotice()
 const oaFilters = { ALL: '全部待维护', ...presalesReasonLabels }
 const statusFilters = { ...presalesStatuses, 'UNASSIGNED,IN_PROGRESS,RESOLVED': '未关闭' }
-const drillBack = listDrillBack(route)
+const drillBack = useListDrillBack()
 const queryText = (name: string) => typeof route.query[name] === 'string' ? route.query[name] as string : ''
 const unassignedOwner = route.query.unassignedOwner === 'true' ? 'true' : ''
 const ownerId = unassignedOwner ? '' : idFrom(route.query.ownerId) ?? ''
@@ -55,8 +57,8 @@ const defaults = {
   superOverdue: queryText('superOverdue') === 'true' ? 'true' : '',
   completedFrom: dateFrom(queryText('completedFrom')), completedTo: dateFrom(queryText('completedTo')),
 }
-const hasExternalFilters = Boolean(drillBack) || Object.values(defaults).some(Boolean)
-const cacheKey = hasExternalFilters ? 'presales-supports-' + JSON.stringify([drillBack, ...Object.values(defaults)]) : 'presales-supports'
+const hasExternalFilters = Boolean(drillBack.value) || Object.values(defaults).some(Boolean)
+const cacheKey = hasExternalFilters ? 'presales-supports-' + JSON.stringify([drillBack.value, ...Object.values(defaults)]) : 'presales-supports'
 const { state, query, reset, changeSize, changeSort } = useListState(cacheKey, defaults,
   { reset: hasExternalFilters && !returningToList })
 const statusChoices = computed(() => {
@@ -91,6 +93,8 @@ const allChecked = computed(() => rows.value.length > 0 && checked.value.size ==
 const partlyChecked = computed(() => checked.value.size > 0 && !allChecked.value)
 const selected = ref<PresalesSupport>()
 const drawerOpen = ref(false)
+const drawerResult = useRecordDrawerReturn('presales-overview', 'presales', drawerOpen, selected,
+  presalesApi.get)
 const integrationProjectId = ref<string | null>(null)
 const integrationDrawerOpen = ref(false)
 const exportOpen = ref(false)
@@ -178,7 +182,7 @@ onMounted(loadOptions)
 
 <template>
   <div v-if="drillBack" class="form-context">
-    <RouterLink class="text-button" :to="drillBack">← {{ objectBackLabel(drillBack, '返回') }}</RouterLink>
+    <RouterLink class="text-button" data-page-return :to="drillBack">← {{ objectBackLabel(drillBack, '返回') }}</RouterLink>
   </div>
   <div class="actions page-actions">
     <HistoricalStatusDialog v-if="session.user?.systemAdmin" mode="presales" @completed="refresh" />
@@ -264,7 +268,9 @@ onMounted(loadOptions)
   <IssueBulkStatusDialog v-if="batch" :target="batch.target" :rows="batch.rows" :submit-batch="presalesApi.batchStatus"
     @close="batch = undefined" @completed="batchCompleted" @reload="refresh" />
   <DetailsDrawer v-model="drawerOpen" title="售前技术支持概览">
-    <PresalesInfo v-if="selected" :support="selected" />
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <PresalesInfo v-if="selected" :support="selected" />
+    </LoadFeedback>
     <template v-if="selected" #footer><RouterLink class="button primary" :to="supportLink(selected)">查看详情</RouterLink></template>
   </DetailsDrawer>
   <IntegrationProjectDrawer v-model="integrationDrawerOpen" :project-id="integrationProjectId" :from="route.fullPath" />

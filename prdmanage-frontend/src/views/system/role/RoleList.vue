@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import { roleApi, SYSTEM_ADMIN_ROLE, type Role, type RoleQuery } from '../../../api/role'
 import BusinessResults from '../../../components/common/BusinessResults.vue'
 import DetailsDrawer from '../../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../../composables/usePageReturn'
 import ExportDialog from '../../../components/common/ExportDialog.vue'
 import ListFilters from '../../../components/common/ListFilters.vue'
 import ModalPanel from '../../../components/common/ModalPanel.vue'
@@ -27,6 +29,8 @@ const { notify } = useNotice()
 const exportOpen = ref(false)
 const open = ref(false)
 const selected = ref<Role>()
+const drawerResult = useRecordDrawerReturn('role-overview', 'role', open, selected,
+  roleApi.get)
 const actionOpen = ref(false)
 const action = ref<{ role: Role; type: 'delete' | 'disable' | 'enable' }>()
 const actionTitle = computed(() => ({ delete: '删除角色', disable: '停用角色', enable: '启用角色' })[action.value?.type ?? 'delete'])
@@ -111,7 +115,9 @@ function apply() {
     </table>
   </BusinessResults>
   <DetailsDrawer v-model="open" :title="selected?.name ?? '角色详情'">
-    <RoleRecord v-if="selected" :role="selected" />
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <RoleRecord v-if="selected" :role="selected" />
+    </LoadFeedback>
     <template #footer><RouterLink v-if="selected" class="button" :to="rolesPath + '/' + selected.id">完整详情</RouterLink></template>
   </DetailsDrawer>
   <ExportDialog v-model="exportOpen" resource="roles" :filters="filters" :page-num="state.pageNum" :page-size="state.pageSize" />

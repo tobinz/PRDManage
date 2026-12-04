@@ -2,6 +2,8 @@ package com.prdmanage.module.rd.imp;
 
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.Result;
+import com.prdmanage.module.system.SecurityAuditEvents;
+import com.prdmanage.module.system.SecurityAuditEvents.FailureSource;
 import com.prdmanage.module.rd.imp.RdImportTypes.RdImportRun;
 import jakarta.validation.constraints.Positive;
 import java.util.List;
@@ -30,7 +32,11 @@ class RdProjectImportController {
     private final RdProjectImportService imports;
     private final RdProjectImportFailureExport failures;
 
-    RdProjectImportController(RdProjectImportService imports, RdProjectImportFailureExport failures) {
+    private final SecurityAuditEvents audit;
+
+    RdProjectImportController(RdProjectImportService imports, RdProjectImportFailureExport failures,
+                              SecurityAuditEvents audit) {
+        this.audit = audit;
         this.imports = imports;
         this.failures = failures;
     }
@@ -52,8 +58,9 @@ class RdProjectImportController {
     }
 
     @GetMapping("/{runId}/failures.xlsx")
-    ResponseEntity<StreamingResponseBody> download(@PathVariable @Positive long runId) {
+    ResponseEntity<StreamingResponseBody> download(@PathVariable @Positive long runId, @AuthenticationPrincipal CurrentUser actor) {
         failures.requireExportable(runId);
+        audit.failureExport(actor.id(), FailureSource.RD_PROJECT_IMPORT_RUN, runId);
         return ResponseEntity.ok().contentType(XLSX)
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename("rd-project-import-" + runId + "-failures.xlsx").build().toString())

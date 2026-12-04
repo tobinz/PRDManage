@@ -4,6 +4,8 @@ import { useRoute } from 'vue-router'
 import { integrationApi, type IntegrationContact } from '../../api/integration'
 import BusinessResults from '../../components/common/BusinessResults.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ModalPanel from '../../components/common/ModalPanel.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
 import { useFormFeedback } from '../../composables/useFormFeedback'
@@ -20,6 +22,8 @@ const { state, changeSize } = useListState('integration-contacts:' + props.proje
 const { rows, total, loading, failure, load } = useBusinessList(state, ref({}), params => integrationApi.contacts(props.projectId, params))
 const chosen = ref<IntegrationContact>()
 const showDetails = ref(false)
+const drawerResult = useRecordDrawerReturn('project-contact-overview', 'project-contact', showDetails, chosen,
+  id => integrationApi.contact(props.projectId, id))
 const showDelete = ref(false)
 const { pending, failure: deleteError, submit } = useFormFeedback()
 const { notify } = useNotice()
@@ -62,12 +66,14 @@ function remove() {
     </table>
   </BusinessResults>
   <DetailsDrawer v-model="showDetails" title="联系人详情">
-    <dl v-if="chosen" class="record-details">
-      <dt>姓名</dt><dd>{{ chosen.name }}</dd><dt>职务</dt><dd>{{ chosen.jobTitle ?? '—' }}</dd>
-      <dt>部门</dt><dd>{{ chosen.departmentName ?? '—' }}</dd><dt>电话</dt><dd>{{ chosen.phone ?? '—' }}</dd>
-      <dt>邮箱</dt><dd>{{ chosen.email ?? '—' }}</dd><dt>办公地址</dt><dd>{{ chosen.officeAddress ?? '—' }}</dd>
-      <dt>说明</dt><dd>{{ chosen.description ?? '—' }}</dd>
-    </dl>
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <dl v-if="chosen" class="record-details">
+        <dt>姓名</dt><dd>{{ chosen.name }}</dd><dt>职务</dt><dd>{{ chosen.jobTitle ?? '—' }}</dd>
+        <dt>部门</dt><dd>{{ chosen.departmentName ?? '—' }}</dd><dt>电话</dt><dd>{{ chosen.phone ?? '—' }}</dd>
+        <dt>邮箱</dt><dd>{{ chosen.email ?? '—' }}</dd><dt>办公地址</dt><dd>{{ chosen.officeAddress ?? '—' }}</dd>
+        <dt>说明</dt><dd>{{ chosen.description ?? '—' }}</dd>
+      </dl>
+    </LoadFeedback>
     <template v-if="writable && chosen && session.can('INTEGRATION_PROJECT', 'EDIT')" #footer><RouterLink class="button" :to="link('/' + chosen.id + '/edit')">编辑联系人</RouterLink></template>
   </DetailsDrawer>
   <ModalPanel v-model="showDelete" title="删除联系人" :dismissible="!pending">

@@ -63,6 +63,18 @@ class RdTaskPackageMapper {
         return query.query(TaskPackage.class).list();
     }
 
+    boolean ganttVisible(long projectId, long id, SqlScope taskScope) {
+        return jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM t_rd_task_package pack
+                    WHERE pack.project_id=:project AND pack.id=:id AND (
+                        EXISTS(SELECT 1 FROM t_rd_task t
+                            WHERE t.project_id=pack.project_id AND t.package_id=pack.id AND (%s))
+                        OR NOT EXISTS(SELECT 1 FROM t_rd_task other
+                            WHERE other.project_id=pack.project_id AND other.package_id=pack.id)))
+                """.formatted(taskScope.predicate())).param("project", projectId).param("id", id)
+                .params(taskScope.parameters()).query(Boolean.class).single();
+    }
+
     private static String scopedSelect(SqlScope scope) {
         return SELECT + COUNTS.formatted(RdTaskSql.COUNTS, scope.predicate());
     }

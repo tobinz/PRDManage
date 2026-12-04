@@ -140,6 +140,47 @@ class RdTaskFilterExtensionTest {
     }
 
     @Test
+    void abnormalTasksCombineWithScopeAndUseTheSamePredicateForListCountAndExport() throws Exception {
+        mvc.perform(get("/api/tasks").param("abnormalOnly", "true").param("status", "ON_HOLD")
+                        .param("participantId", "701").param("participantRole", "OWNER"))
+                .andExpect(status().isOk());
+        var filters = json.readTree("""
+                {"abnormalOnly":true,"status":"ON_HOLD","participantId":"701","participantRole":"OWNER"}
+                """);
+        export.fetch(ACTOR, new ExportRequest(filters, null, ExportRequest.Scope.CURRENT_PAGE,
+                ExportRequest.Format.CSV, 1, 10), 0, 10);
+        assertThat(queries).hasSize(5);
+        for (var query : List.of(queries.getFirst(), queries.get(2), queries.get(3))) {
+            assertThat(query.sql()).contains(RdTaskSql.ABNORMAL, "t.id>=:visibleTask", "t.status IN (:statuses)")
+                    .containsPattern("participant\\.user_id=:participant\\s+AND participant\\.role='OWNER'");
+            assertThat(query.params().getValue("participant")).isEqualTo(701L);
+            assertThat(query.params().getValue("statuses")).isEqualTo(List.of("ON_HOLD"));
+        }
+    }
+
+    @Test
+    void omittedAndFalseAbnormalFlagKeepDefaultListAndExportBehavior() throws Exception {
+        mvc.perform(get("/api/tasks")).andExpect(status().isOk());
+        mvc.perform(get("/api/tasks").param("abnormalOnly", "false")).andExpect(status().isOk());
+        for (String body : List.of("{}", "{\"abnormalOnly\":false}")) {
+            export.fetch(ACTOR, new ExportRequest(json.readTree(body), null, ExportRequest.Scope.CURRENT_PAGE,
+                    ExportRequest.Format.CSV, 1, 10), 0, 10);
+        }
+        assertThat(queries).allSatisfy(query -> assertThat(query.sql()).doesNotContain(RdTaskSql.ABNORMAL));
+        assertThat(RdTaskFilter.gantt(201L, null).abnormalOnly()).isFalse();
+    }
+
+    @Test
+    void invalidAbnormalFlagReturnsFieldValidationBeforeReadingTasks() throws Exception {
+        mvc.perform(get("/api/tasks").param("abnormalOnly", "unknown"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.data.fieldErrors.abnormalOnly").exists());
+        var filters = json.readTree("{\"abnormalOnly\":\"true\"}");
+        assertThatThrownBy(() -> RdTaskFilter.fromExport(filters)).isInstanceOf(ApiException.class);
+        assertThat(queries).isEmpty();
+    }
+
+    @Test
     void exportOverdueFlagsConstrainOnlyActiveTasks() throws Exception {
         var overdue = RdTaskFilter.fromExport(json.readTree("{\"overdue\":true}"));
         var superOverdue = RdTaskFilter.fromExport(json.readTree("{\"superOverdue\":true}"));

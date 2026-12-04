@@ -6,6 +6,8 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ExportDialog from '../../components/common/ExportDialog.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
@@ -28,6 +30,8 @@ const filters = computed<DeviceQuery>(() => ({
 const { rows, total, loading, failure, load } = useBusinessList(state, filters, catalogApi.devices)
 const selected = ref<Device>()
 const drawer = ref(false)
+const drawerResult = useRecordDrawerReturn('device-overview', 'device-model', drawer, selected,
+  catalogApi.device)
 const exportOpen = ref(false)
 function summary(item: Device) { selected.value = item; drawer.value = true }
 function link(item: Device, edit = false) {
@@ -63,12 +67,14 @@ function link(item: Device, edit = false) {
     </table>
   </BusinessResults>
   <DetailsDrawer v-model="drawer" title="设备型号概览">
-    <dl v-if="selected" class="record-details">
-      <dt>设备名称</dt><dd>{{ selected.name }}</dd><dt>型号</dt><dd>{{ selected.modelNo }}</dd>
-      <dt>所属产品</dt><dd>{{ selected.productName || '—' }}</dd><dt>销售状态</dt><dd>{{ modelStatuses[selected.status] }}</dd>
-      <dt>发布 / 停产</dt><dd>{{ selected.releasedOn ?? '—' }} / {{ selected.discontinuedOn ?? '—' }}</dd>
-      <dt>维护者</dt><dd>{{ selected.maintainerName ?? '—' }}</dd><dt>说明</dt><dd>{{ selected.description ?? '—' }}</dd>
-    </dl>
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <dl v-if="selected" class="record-details">
+        <dt>设备名称</dt><dd>{{ selected.name }}</dd><dt>型号</dt><dd>{{ selected.modelNo }}</dd>
+        <dt>所属产品</dt><dd>{{ selected.productName || '—' }}</dd><dt>销售状态</dt><dd>{{ modelStatuses[selected.status] }}</dd>
+        <dt>发布 / 停产</dt><dd>{{ selected.releasedOn ?? '—' }} / {{ selected.discontinuedOn ?? '—' }}</dd>
+        <dt>维护者</dt><dd>{{ selected.maintainerName ?? '—' }}</dd><dt>说明</dt><dd>{{ selected.description ?? '—' }}</dd>
+      </dl>
+    </LoadFeedback>
     <template v-if="selected" #footer><RouterLink class="button primary" :to="link(selected)">查看详情</RouterLink></template>
   </DetailsDrawer>
   <ExportDialog v-model="exportOpen" resource="device-models" :filters="{ ...filters }" :sort="state.sort || undefined"

@@ -225,14 +225,14 @@ class PresalesService {
         return id;
     }
 
-    void updateFromOa(CurrentUser actor, Stored before, OaWrite input, long runId) {
+    boolean updateFromOa(CurrentUser actor, Stored before, OaWrite input, long runId) {
         var current = before.values();
         var desired = oaValues(before, input);
         boolean valuesChanged = !current.equals(desired);
         var owners = relations.owners(before.id());
         boolean ownersChanged = input.owners() != null && !owners.equals(input.owners().stream().distinct().sorted().toList());
         var edits = PresalesLifecycleEdits.fromOa(before, input.status(), input.actualCompletionDate());
-        if (!valuesChanged && !ownersChanged && edits.audit(before) == null) return;
+        if (!valuesChanged && !ownersChanged && edits.audit(before) == null) return false;
         var now = clock.utcDateTime();
         if (valuesChanged) {
             supports.update(before, desired, edits, now);
@@ -242,6 +242,7 @@ class PresalesService {
         }
         if (ownersChanged) relations.replaceOaOwners(before.id(), owners, input.owners(), now);
         recordOa(actor, before, edits, now, runId);
+        return true;
     }
 
     private void recordOa(CurrentUser actor, Stored before, PresalesLifecycleEdits edits, LocalDateTime now, long runId) {
@@ -254,8 +255,8 @@ class PresalesService {
         audit.record(actor.id(), TYPE.name(), before.id(), "OA_UPDATE", diff);
     }
 
-    void updateFrozenFromOa(CurrentUser actor, Stored before, OaWrite input, long runId) {
-        updateFromOa(actor, before, new OaWrite(input.supportNo(), before.title(), input.status(),
+    boolean updateFrozenFromOa(CurrentUser actor, Stored before, OaWrite input, long runId) {
+        return updateFromOa(actor, before, new OaWrite(input.supportNo(), before.title(), input.status(),
                 before.integrationProjectId(), before.customerId(), before.proposedBy(), before.proposedOn(),
                 before.requirementHtml(), before.solutionHtml(), before.reportHtml(), input.actualCompletionDate(),
                 input.owners()), runId);

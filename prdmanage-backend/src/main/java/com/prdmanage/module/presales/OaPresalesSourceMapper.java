@@ -97,9 +97,11 @@ class OaPresalesSourceMapper implements PresalesSourceHook {
                 .param("conflict", pendingConflict).update();
     }
 
-    void flagManualDivergence(long supportId) {
-        jdbc.sql("UPDATE t_presales_oa_source SET pending_conflict=TRUE,synced_at=? WHERE support_id=?")
-                .params(clock.utcDateTime(), supportId).update();
+    boolean flagManualDivergence(long supportId) {
+        return jdbc.sql("""
+                UPDATE t_presales_oa_source SET pending_conflict=TRUE,synced_at=?
+                WHERE support_id=? AND NOT pending_conflict
+                """).params(clock.utcDateTime(), supportId).update() == 1;
     }
 
     void markHistoricalClosed(long supportId) {

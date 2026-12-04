@@ -1,7 +1,7 @@
 import {
   departmentApi, dictionaryApi, userApi,
   type Dictionary, type DictionaryItem, type Department, type EnabledStatus,
-  type ListParams, type User,
+  type EmploymentStatus, type ListParams, type User, type UserWrite,
 } from '../../api/system'
 import { formatTime, statusLabels } from '../../utils/format'
 import type { EntityId } from '../../utils/decimalString'
@@ -12,7 +12,7 @@ export type SystemRecord = Department | User | Dictionary | DictionaryItem
 export interface Field {
   key: string
   label: string
-  type?: 'status' | 'number' | 'textarea' | 'department' | 'parent' | 'person' | 'boolean' | 'email'
+  type?: 'status' | 'number' | 'textarea' | 'department' | 'parent' | 'person' | 'boolean' | 'email' | 'employment' | 'date'
   required?: boolean
   length?: number
 }
@@ -29,6 +29,8 @@ interface Profile {
   detail: Column[]
   fields: Field[]
 }
+
+export const employmentLabels: Record<EmploymentStatus, string> = { IN_SERVICE: '在职', LEFT: '离职' }
 
 export const profiles: Record<Kind, Profile> = {
   departments: {
@@ -52,12 +54,14 @@ export const profiles: Record<Kind, Profile> = {
     ],
   },
   users: {
-    name: '用户', title: '用户管理', description: '维护登录账号、所属部门和账号状态。',
+    name: '用户', title: '用户管理', description: '维护账号、所属部门和人事资料。',
     search: '姓名或账号', titleKey: 'displayName',
     columns: [
       { key: 'displayName', label: '姓名' }, { key: 'userNo', label: '登录账号' },
       { key: 'departmentName', label: '所属部门' }, { key: 'jobTitle', label: '职务' },
       { key: 'directRoles', label: '角色' }, { key: 'status', label: '账号状态' },
+      { key: 'employmentStatus', label: '在职状态' }, { key: 'hireDate', label: '入职日期' },
+      { key: 'departureDate', label: '离职日期' },
     ],
     detail: [
       { key: 'phone', label: '联系电话' }, { key: 'email', label: '电子邮箱' },
@@ -70,6 +74,9 @@ export const profiles: Record<Kind, Profile> = {
       { key: 'jobTitle', label: '职务', length: 100 },
       { key: 'phone', label: '联系电话', length: 32 },
       { key: 'email', label: '电子邮箱', type: 'email', length: 254 },
+      { key: 'employmentStatus', label: '在职状态', type: 'employment', required: true },
+      { key: 'hireDate', label: '入职日期', type: 'date' },
+      { key: 'departureDate', label: '离职日期', type: 'date' },
     ],
   },
   dictionaries: {
@@ -128,6 +135,7 @@ export function rawValue(record: SystemRecord, key: string): unknown {
 export function recordValue(record: SystemRecord, key: string) {
   const raw = rawValue(record, key)
   if (key === 'status' && typeof raw === 'string') return statusLabels[raw] ?? raw
+  if (key === 'employmentStatus' && (raw === 'IN_SERVICE' || raw === 'LEFT')) return employmentLabels[raw]
   if (key === 'updateTime' && typeof raw === 'string') return formatTime(raw)
   if (typeof raw === 'boolean') return raw ? '是' : '否'
   if (raw === '' || raw === null || raw === undefined) return '—'
@@ -135,9 +143,12 @@ export function recordValue(record: SystemRecord, key: string) {
 }
 
 export function fieldValues(kind: Kind, current?: SystemRecord): FormValues {
+  const defaults: Partial<Record<NonNullable<Field['type']>, string>> = {
+    status: 'ACTIVE', number: '0', employment: 'IN_SERVICE',
+  }
   return Object.fromEntries(profiles[kind].fields.map(field => {
     const value = current ? rawValue(current, field.key) : undefined
-    const initial = field.type === 'status' ? 'ACTIVE' : field.type === 'number' ? '0' : ''
+    const initial = field.type ? defaults[field.type] ?? '' : ''
     return [field.key, value == null ? initial : String(value)]
   }))
 }
@@ -180,10 +191,13 @@ export async function saveRecord(
       break
     }
     case 'users': {
-      const data = {
+      const employmentStatus = fields.employmentStatus === 'LEFT' ? 'LEFT' : 'IN_SERVICE'
+      const data: UserWrite = {
         displayName: fields.displayName.trim(), departmentId: fields.departmentId,
         jobTitle: fields.jobTitle, phone: fields.phone, email: fields.email.trim(),
         systemAdmin, roleIds,
+        employmentStatus, hireDate: fields.hireDate || null,
+        departureDate: employmentStatus === 'LEFT' ? fields.departureDate || null : null,
       }
       return current ? userApi.update(current.id, { ...data, version }) : userApi.create({ ...data, initialPassword })
     }

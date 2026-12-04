@@ -17,6 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{ dimension: [value: string]; sort: [value: RankingSort]; loaded: [date: string] }>()
 const route = useRoute()
 const ranking = ref<IssueRanking>()
+const loadedDimension = ref(props.dimension)
 const loading = ref(false)
 const failure = ref('')
 let generation = 0
@@ -37,12 +38,14 @@ const inactiveLabels = {
 
 async function load() {
   const request = ++generation
+  const dimension = props.dimension
   loading.value = true
   failure.value = ''
   try {
     const result = await props.loadRanking()
     if (request !== generation) return
     ranking.value = result
+    loadedDimension.value = dimension
     emit('loaded', result.businessDate)
   } catch (error) {
     if (request === generation) failure.value = describeError(error)
@@ -54,7 +57,7 @@ async function load() {
 function rankingLink(row: RankingRow, data: IssueRanking) {
   const proposedFrom = data.sortBy === 'LAST_YEAR' ? data.lastYearFrom
     : data.sortBy === 'LAST_3_MONTHS' ? data.last3MonthsFrom : undefined
-  return { name: props.targetRoute ?? 'issues', query: { [filterNames[props.dimension]]: row.targetId, proposedFrom,
+  return { name: props.targetRoute ?? 'issues', query: { [filterNames[loadedDimension.value]]: row.targetId, proposedFrom,
     proposedTo: proposedFrom ? data.businessDate : undefined, from: route.fullPath } }
 }
 
@@ -75,24 +78,26 @@ onScopeDispose(() => { generation++ })
           :aria-pressed="column.sort === sortBy" @click="emit('sort', column.sort)">{{ column.label }}</button>
       </div>
     </header>
-    <LoadFeedback :loading="loading" :failure="failure" :empty="!ranking?.items.length" @retry="load">
+    <LoadFeedback preserve :loading="loading" :failure="failure" :empty="!ranking?.items.length" @retry="load">
       <div v-if="ranking" class="table-scroll">
         <table :aria-label="title">
           <thead><tr>
             <th class="place" scope="col">排名</th><th class="number" scope="col">编号</th>
             <th class="table-name" scope="col">名称</th>
             <th v-for="column in columns" :key="column.sort" class="metric" scope="col"
-              :class="{ ranked: column.sort === sortBy }" :aria-sort="column.sort === sortBy ? 'descending' : undefined">{{ column.label }}</th>
+              :class="{ ranked: column.sort === ranking.sortBy }"
+              :aria-sort="column.sort === ranking.sortBy ? 'descending' : undefined">{{ column.label }}</th>
           </tr></thead>
           <tbody><tr v-for="(row, index) in ranking.items" :key="row.targetId">
             <td class="place">{{ index + 1 }}</td><td class="mono number">{{ row.targetNo }}</td>
             <td class="table-name">
               <RouterLink class="text-button" :to="rankingLink(row, ranking)">{{ row.targetName }}</RouterLink>
               <small v-if="row.secondaryLabel || row.archivedOrDisabled">{{
-                [row.secondaryLabel, row.archivedOrDisabled ? inactiveLabels[dimension] : null].filter(Boolean).join(' · ')
+                [row.secondaryLabel, row.archivedOrDisabled ? inactiveLabels[loadedDimension] : null].filter(Boolean).join(' · ')
               }}</small>
             </td>
-            <td v-for="column in columns" :key="column.sort" class="metric" :class="{ ranked: column.sort === sortBy }">{{ row[column.field] }}</td>
+            <td v-for="column in columns" :key="column.sort" class="metric"
+              :class="{ ranked: column.sort === ranking.sortBy }">{{ row[column.field] }}</td>
           </tr></tbody>
         </table>
       </div>

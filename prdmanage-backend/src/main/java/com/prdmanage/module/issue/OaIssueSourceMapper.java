@@ -223,9 +223,9 @@ class OaIssueSourceMapper {
                 """).param("id", issueId).update();
     }
 
-    void flagHistoricalArchiveConflict(long issueId) {
-        jdbc.sql("UPDATE t_issue_oa_source SET pending_conflict=TRUE WHERE issue_id=:id AND NOT pending_conflict")
-                .param("id", issueId).update();
+    boolean flagHistoricalArchiveConflict(long issueId) {
+        return jdbc.sql("UPDATE t_issue_oa_source SET pending_conflict=TRUE WHERE issue_id=:id AND NOT pending_conflict")
+                .param("id", issueId).update() == 1;
     }
 
     void confirmOwners(long issueId) {

@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { useRouter, type LocationQueryRaw } from 'vue-router'
 import { userApi, type PersonProfile, type WorkStats } from '../../api/system'
 import type { EntityId } from '../../utils/decimalString'
 import { describeError } from '../../composables/useFormFeedback'
+import { useDrawerReturn } from '../../composables/usePageReturn'
 import DetailsDrawer from './DetailsDrawer.vue'
 import LoadFeedback from './LoadFeedback.vue'
 import StatusLabel from './StatusLabel.vue'
 
-const props = defineProps<{ userId: EntityId | null; from: string }>()
+const props = defineProps<{ userId: EntityId | null; from: string; restorationKey?: string }>()
 const open = defineModel<boolean>({ required: true })
+const currentId = useDrawerReturn(props.restorationKey ?? 'person-overview', 'person', open, () => props.userId)
 const router = useRouter()
 const profile = ref<PersonProfile>()
 const loading = ref(false)
@@ -33,7 +35,7 @@ const metrics: { key: keyof WorkStats; label: string }[] = [
 
 async function load() {
   const sequence = ++requestSequence
-  const id = props.userId
+  const id = currentId()
   profile.value = undefined
   failure.value = ''
   loading.value = open.value && id !== null
@@ -48,7 +50,7 @@ async function load() {
   }
 }
 
-function drilldown(group: WorkGroup, metric: keyof WorkStats, person: PersonProfile) {
+async function drilldown(group: WorkGroup, metric: keyof WorkStats, person: PersonProfile) {
   const query: LocationQueryRaw = { ownerId: person.id, ownerName: person.displayName, from: props.from }
   if (group.key === 'rdTasks') query.mine = 'false'
   if (group.key === 'issues') query.status = ''
@@ -60,11 +62,12 @@ function drilldown(group: WorkGroup, metric: keyof WorkStats, person: PersonProf
     query.completedFrom = metric === 'monthCompleted' ? person.monthStart : person.yearStart
     query.completedTo = person.businessDate
   }
-  open.value = false
-  void router.push({ path: group.path, query })
+  const navigationFailure = await router.push({ path: group.path, query })
+  if (!navigationFailure) open.value = false
 }
 
-watch([open, () => props.userId], load, { immediate: true })
+watch([open, currentId], load, { immediate: true })
+onScopeDispose(() => { requestSequence++ })
 </script>
 
 <template>

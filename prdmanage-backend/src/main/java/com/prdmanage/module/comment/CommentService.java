@@ -1,5 +1,6 @@
 package com.prdmanage.module.comment;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.module.access.ObjectAccessService;
@@ -11,6 +12,7 @@ import com.prdmanage.module.comment.CommentTypes.Publish;
 import com.prdmanage.module.comment.CommentTypes.State;
 import com.prdmanage.module.file.FileBindingService;
 import com.prdmanage.module.inbox.CommentNotifications;
+import com.prdmanage.module.system.OperationAudit;
 import java.security.MessageDigest;
 import java.util.List;
 import java.util.Map;
@@ -34,10 +36,11 @@ class CommentService {
     private final ObjectAccessService access;
     private final BusinessClock clock;
     private final TransactionTemplate writes;
+    private final OperationAudit audit;
 
     CommentService(CommentMapper comments, MentionMapper mentions, CommentViews views, CommentBody body,
                    CommentJson json, CommentNotifications inbox, FileBindingService files, ObjectAccessService access,
-                   BusinessClock clock, TransactionTemplate transaction) {
+                   BusinessClock clock, TransactionTemplate transaction, OperationAudit audit) {
         this.comments = comments;
         this.mentions = mentions;
         this.views = views;
@@ -47,6 +50,7 @@ class CommentService {
         this.files = files;
         this.access = access;
         this.clock = clock;
+        this.audit = audit;
         this.writes = new TransactionTemplate(transaction.getTransactionManager());
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
@@ -92,6 +96,7 @@ class CommentService {
         }
         mentions.sync(id, Map.of(), prepared.snapshots(), now);
         inbox.save(actor.id(), target, id, prepared.reasons(), now);
+        audit(actor, target, id, "CREATE");
         return views.view(actor, target, id, false);
     }
 
@@ -131,6 +136,7 @@ class CommentService {
         comments.edit(id, original.version(), json.write(prepared.body()), now);
         mentions.sync(id, prior, prepared.snapshots(), now);
         inbox.save(actor.id(), target, id, prepared.reasons(), now);
+        audit(actor, target, id, "UPDATE");
         return views.view(actor, target, id, false);
     }
 
@@ -145,8 +151,15 @@ class CommentService {
             var now = clock.utcDateTime();
             comments.remove(id, original.version(), actor.id(), now);
             mentions.sync(id, mentions.snapshots(id), Map.of(), now);
+            audit(actor, target, id, "DELETE");
         }
         return views.view(actor, target, id, false);
+    }
+
+    private void audit(CurrentUser actor, ObjectKey target, long id, String action) {
+        var summary = JsonNodeFactory.instance.objectNode().put("objectType", target.targetType().name())
+                .put("objectId", Long.toString(target.targetId()));
+        audit.record(actor.id(), "COMMENT", id, action, summary);
     }
 
     private record Request(byte[] id, byte[] digest, List<Long> attachments) {

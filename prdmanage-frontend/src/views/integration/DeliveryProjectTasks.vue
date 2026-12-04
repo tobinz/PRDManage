@@ -7,6 +7,8 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ListFilters from '../../components/common/ListFilters.vue'
 import PersonSelect from '../../components/common/PersonSelect.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
@@ -40,6 +42,8 @@ const results = useBusinessList(state, filters, params => deliveryApi.list(param
 const projects = ref<{ id: string; name: string }[]>([])
 const open = ref(false)
 const selected = ref<DeliveryTask>()
+const drawerResult = useRecordDrawerReturn('delivery-task-overview', 'delivery-task', open, selected,
+  deliveryApi.detail)
 onMounted(async () => {
   if (!props.projectId) projects.value = await allPages(deliveryApi.projects).catch(() => [])
 })
@@ -92,7 +96,9 @@ function link(task: DeliveryTask) {
     </table>
   </BusinessResults>
   <DetailsDrawer v-model="open" title="交付任务摘要">
-    <DeliveryTaskInfo v-if="selected" :task="selected" />
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <DeliveryTaskInfo v-if="selected" :task="selected" />
+    </LoadFeedback>
     <template v-if="selected" #footer>
       <RouterLink class="button primary" :to="link(selected)">查看详情</RouterLink>
     </template>

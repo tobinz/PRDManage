@@ -57,7 +57,7 @@ public class SecurityConfiguration {
                                 "/api/presales-supports/historical-status/**").hasRole("SYSTEM_ADMIN")
                         .requestMatchers("/api/departments", "/api/departments/**", "/api/users", "/api/users/**",
                                 "/api/dictionaries", "/api/dictionaries/**", "/api/oa-sync/**",
-                                "/api/system/database", "/api/system/database/**",
+                                "/api/system/database", "/api/system/database/**", "/api/system/security-audit",
                                 "/api/roles", "/api/roles/**", "/api/permissions", "/api/permissions/**").hasRole("SYSTEM_ADMIN")
                         .anyRequest().authenticated())
                 .build();

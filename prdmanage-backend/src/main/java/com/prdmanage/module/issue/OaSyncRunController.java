@@ -3,6 +3,8 @@ package com.prdmanage.module.issue;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.Result;
+import com.prdmanage.module.system.SecurityAuditEvents;
+import com.prdmanage.module.system.SecurityAuditEvents.FailureSource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -33,7 +35,11 @@ class OaSyncRunController {
     private static final MediaType XLSX = MediaType.valueOf("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     private final OaSyncRunService runs;
     private final OaSyncFailureExport failures;
-    OaSyncRunController(OaSyncRunService runs, OaSyncFailureExport failures) {
+    private final SecurityAuditEvents audit;
+
+    OaSyncRunController(OaSyncRunService runs, OaSyncFailureExport failures,
+                        SecurityAuditEvents audit) {
+        this.audit = audit;
         this.runs = runs;
         this.failures = failures;
     }
@@ -61,8 +67,10 @@ class OaSyncRunController {
     }
 
     @GetMapping("/{runId}/failures.xlsx")
-    ResponseEntity<StreamingResponseBody> download(@PathVariable String runId) {
-        var snapshot = failures.requireExportable(IssueChecks.id(runId, "runId"));
+    ResponseEntity<StreamingResponseBody> download(@PathVariable String runId, @AuthenticationPrincipal CurrentUser actor) {
+        long id = IssueChecks.id(runId, "runId");
+        var snapshot = failures.requireExportable(id);
+        audit.failureExport(actor.id(), FailureSource.OA_SYNC_RUN, id);
         return ResponseEntity.ok().contentType(XLSX).cacheControl(CacheControl.noStore())
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename("oa-sync-" + runId + "-failures.xlsx").build().toString())

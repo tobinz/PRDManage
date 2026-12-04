@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
-import { allPages, projectApi, type Project, type RdGanttGraph, type Task, type TaskPackage } from '../../api/rd'
+import { allPages, projectApi, type GanttOutputFormat, type Project, type RdGanttGraph, type Task, type TaskPackage } from '../../api/rd'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { describeError } from '../../composables/useFormFeedback'
-import { exportGanttPdf, exportGanttPng, ganttPalette, printGantt } from './ganttExport'
+import { downloadBlob } from '../../utils/blob'
+import { createGanttPdf, createGanttPng, ganttPalette, printGantt } from './ganttExport'
 import { buildGanttModel, ganttColumns, ganttDate, ganttFontFamily, ganttHeaderHeight, ganttTableWidth } from './ganttModel'
 import type { GanttMode, GanttRow, GanttScale } from './ganttModel'
 
@@ -31,6 +32,7 @@ const panel = useTemplateRef('panel')
 const measurement = document.createElement('canvas').getContext('2d')
 if (measurement) measurement.font = `13px ${ganttFontFamily}`
 let disposed = false
+let outputRequest: AbortController | undefined
 
 const displayMode = computed({ get: () => props.mode, set: value => emit('update:mode', value) })
 const currentProjectId = computed(() => props.lockedProjectId || props.projectId)
@@ -84,24 +86,34 @@ function selectRow(row: GanttRow) {
   else if (row.item) emit('select-package', row.item)
 }
 
-async function output(format: 'png' | 'pdf' | 'print') {
+async function output(format: GanttOutputFormat) {
   const current = model.value
-  if (!current || !panel.value || exporting.value) return
+  const projectId = currentProjectId.value
+  if (!current || !projectId || !panel.value || exporting.value) return
+  const packageId = selectedPackage.value?.id
   const palette = ganttPalette(panel.value)
   const filename = current.title.replace(/[<>:"/\\|?*]/g, ' ').slice(0, 120)
+  const request = new AbortController()
+  outputRequest = request
   exporting.value = true
   exportFailure.value = ''
   try {
-    if (format === 'print') printGantt(current, palette)
-    else if (format === 'png') await exportGanttPng(current, palette, filename)
-    else await exportGanttPdf(current, palette, filename)
+    const blob = format === 'PRINT' ? undefined
+      : await (format === 'PNG' ? createGanttPng(current, palette) : createGanttPdf(current, palette))
+    if (request.signal.aborted) return
+    await projectApi.acknowledgeGanttOutput(projectId, format, packageId, request.signal)
+    if (request.signal.aborted) return
+    if (blob) downloadBlob(blob, `${filename}.${format.toLowerCase()}`)
+    else printGantt(current, palette)
   } catch (error) {
-    exportFailure.value = describeError(error)
+    if (!request.signal.aborted) exportFailure.value = describeError(error)
   } finally {
+    outputRequest = undefined
     exporting.value = false
   }
 }
 
+watch(model, () => outputRequest?.abort(), { flush: 'sync' })
 watch([currentProjectId, retry], ([id], _, onCleanup) => {
   const context = new AbortController()
   onCleanup(() => context.abort())
@@ -114,7 +126,10 @@ watch([currentProjectId, retry], ([id], _, onCleanup) => {
 onMounted(() => {
   if (!props.lockedProjectId) void loadProjects()
 })
-onScopeDispose(() => { disposed = true })
+onScopeDispose(() => {
+  disposed = true
+  outputRequest?.abort()
+})
 </script>
 
 <template>
@@ -143,16 +158,16 @@ onScopeDispose(() => { disposed = true })
         </select>
       </label>
       <div class="actions gantt-output">
-        <button class="button" type="button" :disabled="!model?.rows.length || exporting" @click="output('print')">打印</button>
-        <button class="button" type="button" :disabled="!model?.rows.length || exporting" @click="output('pdf')">导出 PDF</button>
-        <button class="button" type="button" :disabled="!model?.rows.length || exporting" @click="output('png')">导出图片</button>
+        <button class="button" type="button" :disabled="!model?.rows.length || exporting" @click="output('PRINT')">打印</button>
+        <button class="button" type="button" :disabled="!model?.rows.length || exporting" @click="output('PDF')">导出 PDF</button>
+        <button class="button" type="button" :disabled="!model?.rows.length || exporting" @click="output('PNG')">导出图片</button>
       </div>
     </div>
     <p v-if="projectFailure" class="inline-error gantt-feedback" role="alert">
       {{ projectFailure }} <button class="text-button" type="button" @click="loadProjects">重新加载项目</button>
     </p>
     <p v-if="exportFailure" class="inline-error gantt-feedback" role="alert">{{ exportFailure }}</p>
-    <LoadFeedback :loading="loadingGraph" :failure="graphFailure" :empty="!model?.rows.length" :empty-text="emptyText" @retry="retry++">
+    <LoadFeedback preserve :loading="loadingGraph" :failure="graphFailure" :empty="!model?.rows.length" :empty-text="emptyText" @retry="retry++">
       <div v-if="model" class="gantt-scroll" tabindex="0" :aria-label="model.title">
         <div class="gantt-chart" :style="{ gridTemplateColumns: `${ganttTableWidth}px ${model.width}px` }">
           <table class="gantt-table" :style="{ width: `${ganttTableWidth}px` }">

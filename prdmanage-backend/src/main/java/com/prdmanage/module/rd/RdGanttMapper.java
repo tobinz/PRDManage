@@ -21,6 +21,10 @@ class RdGanttMapper {
         return packages.gantt(projectId, packageId, scope);
     }
 
+    boolean packageVisible(long projectId, long packageId, SqlScope scope) {
+        return packages.ganttVisible(projectId, packageId, scope);
+    }
+
     List<Task> tasks(RdQueries query, LocalDate date, SqlScope predecessorScope) {
         return tasks.enrich(tasks.listAll(query, date), predecessorScope);
     }

@@ -5,6 +5,7 @@ import com.prdmanage.module.system.role.RoleTypes.RoleOption;
 import com.prdmanage.module.system.SystemDtos.User;
 import com.prdmanage.module.system.SystemDtos.UserOption;
 import com.prdmanage.module.system.SystemDtos.UserWrite;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -18,7 +19,7 @@ public class UserMapper {
     private static final String FIELDS = """
             u.id,u.user_no,u.display_name,u.department_id,d.name AS department_name,u.job_title,u.phone,
             u.email,u.status,u.is_system_admin AS system_admin,(u.password_hash IS NOT NULL) AS password_set,
-            u.version,u.create_time,u.update_time
+            u.version,u.create_time,u.update_time,u.employment_status,u.hire_date,u.departure_date
             """;
     private static final String JOIN = " FROM t_user u JOIN t_department d ON d.id=u.department_id ";
     private static final String OPTION_FIELDS = "u.id AS user_id,u.display_name,u.user_no,d.name AS department_name,u.status";
@@ -44,7 +45,10 @@ public class UserMapper {
     }
 
     Optional<LockedUser> lock(long id) {
-        return jdbc.sql("SELECT department_id,status,version FROM t_user WHERE id=:id FOR UPDATE")
+        return jdbc.sql("""
+                SELECT department_id,status,version,employment_status,hire_date,departure_date
+                FROM t_user WHERE id=:id FOR UPDATE
+                """)
                 .param("id", id).query(LockedUser.class).optional();
     }
 
@@ -89,22 +93,24 @@ public class UserMapper {
         return new PageResult<>(rows, rows.size(), 1, page.size());
     }
 
-    long insert(String number, UserWrite data, String passwordHash, LocalDateTime now) {
+    long insert(String number, UserWrite data, UserEmployment employment, String passwordHash, LocalDateTime now) {
         var keys = new GeneratedKeyHolder();
         values(jdbc.sql("""
                 INSERT INTO t_user(user_no,display_name,department_id,job_title,phone,email,status,
-                    password_hash,create_time,update_time)
-                VALUES (:number,:name,:departmentId,:jobTitle,:phone,:email,'ACTIVE',:passwordHash,:now,:now)
-                """), data, now).param("number", number).param("passwordHash", passwordHash).update(keys, "id");
+                    password_hash,create_time,update_time,employment_status,hire_date,departure_date)
+                VALUES (:number,:name,:departmentId,:jobTitle,:phone,:email,'ACTIVE',:passwordHash,:now,:now,
+                    :employmentStatus,:hireDate,:departureDate)
+                """), data, employment, now).param("number", number).param("passwordHash", passwordHash).update(keys, "id");
         return keys.getKey().longValue();
     }
 
-    void update(long id, UserWrite data, LocalDateTime now) {
+    void update(long id, UserWrite data, UserEmployment employment, LocalDateTime now) {
         values(jdbc.sql("""
                 UPDATE t_user SET display_name=:name,department_id=:departmentId,job_title=:jobTitle,
-                    phone=:phone,email=:email,
+                    phone=:phone,email=:email,employment_status=:employmentStatus,hire_date=:hireDate,
+                    departure_date=:departureDate,
                     version=version+1,update_time=:now WHERE id=:id
-                """), data, now).param("id", id).update();
+                """), data, employment, now).param("id", id).update();
     }
 
     void disable(long id, LocalDateTime now) {
@@ -137,21 +143,30 @@ public class UserMapper {
                 .param("roleId", roleId);
     }
 
-    private JdbcClient.StatementSpec values(JdbcClient.StatementSpec statement, UserWrite data, LocalDateTime now) {
+    private JdbcClient.StatementSpec values(JdbcClient.StatementSpec statement, UserWrite data,
+                                            UserEmployment employment, LocalDateTime now) {
         return statement.param("name", data.displayName().strip()).param("departmentId", data.departmentId())
                 .param("jobTitle", SystemChecks.text(data.jobTitle())).param("phone", SystemChecks.text(data.phone()))
-                .param("email", SystemChecks.text(data.email())).param("now", now);
+                .param("email", SystemChecks.text(data.email())).param("now", now)
+                .param("employmentStatus", employment.status().name()).param("hireDate", employment.hireDate())
+                .param("departureDate", employment.departureDate());
     }
 
     record UserRow(long id, String userNo, String displayName, long departmentId, String departmentName,
                    String jobTitle, String phone, String email, String status, boolean systemAdmin, boolean passwordSet,
-                   long version, LocalDateTime createTime, LocalDateTime updateTime) {
+                   long version, LocalDateTime createTime, LocalDateTime updateTime,
+                   String employmentStatus, LocalDate hireDate, LocalDate departureDate) {
         User view(List<RoleOption> direct, List<RoleOption> inherited) {
             return new User(id, userNo, displayName, departmentId, departmentName, jobTitle, phone, email, status,
-                    systemAdmin, passwordSet, version, createTime, updateTime, direct, inherited);
+                    systemAdmin, passwordSet, version, createTime, updateTime, direct, inherited,
+                    employmentStatus, hireDate, departureDate);
         }
     }
 
-    record LockedUser(long departmentId, String status, long version) {
+    record LockedUser(long departmentId, String status, long version,
+                      String employmentStatus, LocalDate hireDate, LocalDate departureDate) {
+        UserEmployment employment() {
+            return new UserEmployment(UserEmployment.Status.valueOf(employmentStatus), hireDate, departureDate);
+        }
     }
 }

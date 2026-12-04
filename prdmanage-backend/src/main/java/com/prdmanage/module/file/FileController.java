@@ -3,6 +3,7 @@ package com.prdmanage.module.file;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.Result;
+import com.prdmanage.module.system.SecurityAuditEvents;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -23,11 +24,14 @@ class FileController {
     private final FileUploadService uploads;
     private final PrivateFileResponses files;
     private final FileCleanupService cleanup;
+    private final SecurityAuditEvents audit;
 
-    FileController(FileUploadService uploads, PrivateFileResponses files, FileCleanupService cleanup) {
+    FileController(FileUploadService uploads, PrivateFileResponses files, FileCleanupService cleanup,
+                   SecurityAuditEvents audit) {
         this.uploads = uploads;
         this.files = files;
         this.cleanup = cleanup;
+        this.audit = audit;
     }
 
     @PostMapping(path = "/uploads", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -52,6 +56,7 @@ class FileController {
         if (!requireActor(actor).systemAdmin()) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OPERATION_FORBIDDEN", "只有系统管理员可清理文件");
         }
+        audit.cleanup(actor.id());
         return Result.ok(cleanup.clean());
     }
 

@@ -153,6 +153,8 @@ class OaSyncRunIntegrationTest {
         assertThat(value("SELECT problem_html FROM t_issue WHERE id=" + issue)).contains("来源已补正");
         assertThat(value("SELECT pending_conflict FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo("1");
         assertThat(sequence("ISSUE")).isEqualTo(beforeIssue);
+        assertThat(oaAuditCount(firstRun, "CREATE")).isEqualTo("1");
+        assertThat(oaAuditCount(changed, "OA_UPDATE")).isEqualTo("1");
         System.out.printf("V02 first=%s repeat=%s changed=%s%n", firstRun, secondRun, changed);
     }
 
@@ -184,6 +186,7 @@ class OaSyncRunIntegrationTest {
         assertThat(sequence("OA_USER")).isEqualTo(user);
         assertThat(sequence("OA_PROJECT")).isEqualTo(Integer.toString(project + 1));
         assertThat(sequence("OA_HARDWARE")).isEqualTo(Integer.toString(hardware + 5));
+        assertThat(oaAuditCount(repeat, "OA_UPDATE")).isEqualTo("0");
         System.out.printf("V01 occupied=4 run=%s repeat=%s%n", run, repeat);
     }
 
@@ -1028,7 +1031,9 @@ class OaSyncRunIntegrationTest {
             assertThat(sheet.getRow(1).getCell(6).getStringCellValue()).contains("停");
         }
         assertThat(value("SELECT COUNT(DISTINCT action) FROM t_operation_log WHERE target_type='OA_SYNC_RUN' AND target_id=" + stopped
-                + " AND actor_id=(SELECT id FROM t_user WHERE user_no='" + account + "')")).isEqualTo("2");
+                + " AND actor_id=(SELECT id FROM t_user WHERE user_no='" + account + "')")).isEqualTo("3");
+        assertThat(value("SELECT COUNT(*) FROM t_operation_log WHERE target_type='OA_SYNC_RUN' AND target_id=" + stopped
+                + " AND action='FAILURE_EXPORT_REQUESTED' AND change_summary->>'$.format'='XLSX'")).isEqualTo("1");
         System.out.printf("V03 queued=%s crash=%s replay=%s stopped=%s committed=%d%n", queued, interrupted, replay, stopped, done);
     }
 
@@ -1370,6 +1375,11 @@ class OaSyncRunIntegrationTest {
                     mapping_values=JSON_SET(mapping_values, '$.fields.expectedCompletionDate', '2026-11-30')
                 WHERE issue_id=
                 """ + issue);
+    }
+
+    private String oaAuditCount(String run, String action) throws Exception {
+        return value("SELECT COUNT(*) FROM t_operation_log WHERE target_type='ISSUE' AND action='" + action
+                + "' AND change_summary->>'$.runId'='" + run + "'");
     }
 
     private void assertLifecycleAudit(String issue, String run, String before, String after,

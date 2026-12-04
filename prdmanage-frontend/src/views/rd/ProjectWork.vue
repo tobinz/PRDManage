@@ -24,7 +24,7 @@ import { useSessionStore } from '../../stores/session'
 const session = useSessionStore()
 
 const props = defineProps<{ project: Project }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: []; selectTask: [EntityId]; selectPackage: [EntityId] }>()
 const route = useRoute()
 const router = useRouter()
 const writable = computed(() => !props.project.archived && props.project.status !== 'CLOSED')
@@ -34,18 +34,30 @@ const packages = useListState('rd-packages-' + props.project.id, {})
 const participantRoles = { OWNER: roleLabels.OWNER, ASSISTANT: roleLabels.ASSISTANT, REVIEWER: roleLabels.REVIEWER }
 const defaults = { q: '', participantRole: '', participantId: '', status: '', overdue: '', packageId: '', unpackaged: '' }
 const unpackagedName = '无任务包关联的任务'
-const initialFilters = {
-  q: typeof route.query.q === 'string' ? route.query.q : '',
-  participantRole: typeof route.query.participantRole === 'string' && Object.hasOwn(participantRoles, route.query.participantRole)
-    ? route.query.participantRole : '',
-  participantId: idFrom(route.query.participantId) ?? '',
-  status: parseTaskStatuses(route.query.status),
-  overdue: route.query.overdue === 'true' ? 'true' : '',
-  packageId: idFrom(route.query.packageId) ?? '',
-  unpackaged: route.query.unpackaged === 'true' && !idFrom(route.query.packageId) ? 'true' : '',
+function readFilters(): typeof defaults {
+  const query = route.query
+  const packageId = idFrom(query.packageId) ?? ''
+  return {
+    q: typeof query.q === 'string' ? query.q : '',
+    participantRole: typeof query.participantRole === 'string' && Object.hasOwn(participantRoles, query.participantRole)
+      ? query.participantRole : '',
+    participantId: idFrom(query.participantId) ?? '',
+    status: parseTaskStatuses(query.status),
+    overdue: query.overdue === 'true' ? 'true' : '',
+    packageId,
+    unpackaged: query.unpackaged === 'true' && !packageId ? 'true' : '',
+  }
 }
+const initialFilters = readFilters()
 const tasks = useListState('rd-project-tasks-' + props.project.id, initialFilters)
-if (Object.entries(initialFilters).some(([key, value]) => tasks.state.filters[key as keyof typeof defaults] !== value)) tasks.reset()
+const filterKeys = Object.keys(defaults) as Array<keyof typeof defaults>
+function syncFilters() {
+  const filters = readFilters()
+  if (filterKeys.every(key => tasks.state.filters[key] === filters[key])) return
+  tasks.state.draft = filters
+  tasks.query()
+}
+watch(filterKeys.map(key => () => route.query[key]), syncFilters, { immediate: true })
 
 const taskFilters = computed<TaskQuery>(() => {
   const filter = tasks.state.filters
@@ -69,7 +81,7 @@ const packageTitle = ref('')
 const activePackageName = computed(() => tasks.state.filters.unpackaged === 'true' ? unpackagedName
   : pack.rows.value.find(item => item.id === tasks.state.filters.packageId)?.name ?? packageTitle.value)
 const taskHeading = computed(() => activePackageName.value ? `项目任务 · ${activePackageName.value}` : '项目任务')
-const packageOpen = ref(false)
+const packageFormOpen = ref(false)
 const editing = ref<TaskPackage>()
 const deleting = ref<TaskPackage>()
 const deleteOpen = ref(false)
@@ -115,17 +127,17 @@ function resetFilters() {
   const { packageId, unpackaged } = tasks.state.filters
   void applyFilters({ ...defaults, packageId, unpackaged })
 }
-function showPackage(item?: TaskPackage) {
+function showPackageForm(item?: TaskPackage) {
   editing.value = item
   Object.assign(draft, { name: item?.name ?? '', dueDate: item?.dueDate ?? null, sourceDescription: item?.sourceDescription ?? '', description: item?.description ?? '', version: item?.version })
   failure.value = ''
   fields.value = {}
-  packageOpen.value = true
+  packageFormOpen.value = true
 }
 function savePackage() {
   return submit(async () => {
     await packageApi.save(props.project.id, { ...draft, name: draft.name.trim(), dueDate: draft.dueDate || null }, editing.value?.id)
-    packageOpen.value = false
+    packageFormOpen.value = false
     notify('任务包已保存')
     await refreshPackages()
   })
@@ -147,7 +159,8 @@ function removePackage() {
     notify('任务包已删除')
     emit('changed')
     if (tasks.state.filters.packageId === item.id) await showTasks('')
-    else await Promise.all([refreshPackages(), task.load()])
+    else await task.load()
+    await refreshPackages()
   })
 }
 function showPerson(id: EntityId) {
@@ -167,14 +180,14 @@ watch([linkedPackageId, canEditPackage], async ([id, canEdit], _, onCleanup) => 
   linkedEditLoading.value = true
   try {
     const item = await packageApi.get(props.project.id, id, controller.signal)
-    if (!controller.signal.aborted) showPackage(item)
+    if (!controller.signal.aborted) showPackageForm(item)
   } catch (error) {
     if (!controller.signal.aborted) linkedEditFailure.value = describeError(error)
   } finally {
     if (!controller.signal.aborted) linkedEditLoading.value = false
   }
 }, { immediate: true })
-watch(packageOpen, (open) => {
+watch(packageFormOpen, (open) => {
   if (!open && linkedPackageId.value && editing.value?.id === linkedPackageId.value) {
     void router.replace({ path: route.path, query: { ...route.query, editPackageId: undefined } })
   }
@@ -202,7 +215,7 @@ onScopeDispose(() => { summaryGeneration++ })
       :page-num="packages.state.pageNum" :page-size="packages.state.pageSize"
       :loading="pack.loading.value || summaryLoading" :failure="pack.failure.value || summaryFailure"
       @retry="refreshPackages" @page="packages.state.pageNum = $event" @size="packages.changeSize">
-      <template #actions><button v-if="writable && session.can('RD_PROJECT', 'CREATE')" class="button" type="button" @click="showPackage()">新建任务包</button></template>
+      <template #actions><button v-if="writable && session.can('RD_PROJECT', 'CREATE')" class="button" type="button" @click="showPackageForm()">新建任务包</button></template>
       <table>
         <thead><tr><th>任务包编号</th><th class="table-name">名称</th><th>下达人</th><th>截止日期</th>
           <th>任务数</th><th>已完成任务</th><th>未完成任务</th><th>操作</th></tr></thead>
@@ -215,13 +228,21 @@ onScopeDispose(() => { summaryGeneration++ })
           <td><button type="button" class="text-button" @click="showTasks('', true)">查看任务</button></td>
         </tr>
         <tr v-for="item in pack.rows.value" :key="item.id">
-          <td class="mono">{{ item.packageNo }}</td><td class="table-name" :title="item.description || undefined">{{ item.name }}</td><td class="table-summary">{{ item.issuedByName }}</td>
+          <td class="mono">{{ item.packageNo }}</td>
+          <td class="table-name" :title="item.description || undefined">
+            <button class="text-button" type="button" @click="emit('selectPackage', item.id)">{{ item.name }}</button>
+          </td>
+          <td class="table-summary">
+            <button v-if="item.issuedBy && item.issuedByName" class="text-button" type="button"
+              @click="showPerson(item.issuedBy)">{{ item.issuedByName }}</button>
+            <span v-else>—</span>
+          </td>
           <td class="table-date">{{ item.dueDate || '—' }}</td>
           <td class="mono">{{ item.taskCount }}</td><td class="mono">{{ item.completedCount }}</td><td class="mono">{{ item.uncompletedCount }}</td>
           <td><div class="actions package-actions">
             <button type="button" class="text-button" @click="showTasks(item.id)">查看任务</button>
-            <RouterLink class="text-button" :to="{ path: '/tasks', query: { view: 'gantt', ganttMode: 'PACKAGE', projectId: project.id, packageId: item.id } }">甘特图</RouterLink>
-            <button v-if="canEditPackage" type="button" class="text-button" @click="showPackage(item)">编辑</button>
+            <RouterLink class="text-button" :to="{ path: '/tasks', query: { view: 'gantt', ganttMode: 'PACKAGE', projectId: project.id, packageId: item.id, from: route.fullPath } }">甘特图</RouterLink>
+            <button v-if="canEditPackage" type="button" class="text-button" @click="showPackageForm(item)">编辑</button>
             <button v-if="canDeletePackage" type="button" class="text-button danger" @click="confirmDelete(item)">删除</button>
           </div></td>
         </tr></tbody>
@@ -254,8 +275,12 @@ onScopeDispose(() => { summaryGeneration++ })
         <tbody><tr v-for="item in task.rows.value" :key="item.id">
           <td class="mono">{{ item.sortOrder }}</td>
           <td class="mono">{{ item.taskNo }}</td><td class="table-name"><RouterLink class="text-button" :to="{ path: '/tasks/' + item.id, query: { from: route.fullPath } }">{{ item.name }}</RouterLink></td>
-          <td class="table-name"><TaskPredecessors :items="item.predecessors" /></td>
-          <td class="table-name">{{ item.packageName || '—' }}</td>
+          <td class="table-name"><TaskPredecessors selectable :items="item.predecessors" @select="emit('selectTask', $event.id)" /></td>
+          <td class="table-name">
+            <button v-if="item.packageId && item.packageName" class="text-button" type="button"
+              @click="emit('selectPackage', item.packageId)">{{ item.packageName }}</button>
+            <span v-else>—</span>
+          </td>
           <td class="table-summary"><OwnerLinks :owners="item.owners" @select="showPerson" /></td>
           <td class="table-summary"><OwnerLinks :owners="item.assistants" @select="showPerson" /></td>
           <td class="table-summary"><OwnerLinks :owners="item.reviewers" @select="showPerson" /></td>
@@ -269,7 +294,7 @@ onScopeDispose(() => { summaryGeneration++ })
       </table>
     </BusinessResults>
   </div>
-  <ModalPanel v-model="packageOpen" :title="editing ? '编辑任务包' : '新建任务包'" :dismissible="!pending">
+  <ModalPanel v-model="packageFormOpen" :title="editing ? '编辑任务包' : '新建任务包'" :dismissible="!pending">
     <form id="package-form" class="form-grid" @submit.prevent="savePackage">
       <FormField label="任务包名称" wide required :error="fields.name" v-slot="{ id }"><input :id="id" v-model="draft.name" required maxlength="120" /></FormField>
       <FormField label="截止日期" wide :error="fields.dueDate" v-slot="{ id }"><input :id="id" v-model="draft.dueDate" type="date" /></FormField>
@@ -278,7 +303,7 @@ onScopeDispose(() => { summaryGeneration++ })
     </form>
     <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
     <template #footer>
-      <button class="button" type="button" :disabled="pending" @click="packageOpen = false">取消</button>
+      <button class="button" type="button" :disabled="pending" @click="packageFormOpen = false">取消</button>
       <button class="button primary" form="package-form" :disabled="pending">保存</button>
     </template>
   </ModalPanel>
@@ -290,7 +315,7 @@ onScopeDispose(() => { summaryGeneration++ })
       <button class="button danger" type="button" :disabled="deleteFeedback.pending.value" @click="removePackage">删除</button>
     </template>
   </ModalPanel>
-  <PersonDetailDrawer v-model="personOpen" :user-id="personId" :from="route.fullPath" />
+  <PersonDetailDrawer v-model="personOpen" restoration-key="project-tasks-person" :user-id="personId" :from="route.fullPath" />
 </template>
 <style scoped>
 .work-panels { display: grid; gap: 18px; }

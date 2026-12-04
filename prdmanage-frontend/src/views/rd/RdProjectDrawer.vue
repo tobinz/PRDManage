@@ -4,14 +4,16 @@ import { projectApi, type Project } from '../../api/rd'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { describeError } from '../../composables/useFormFeedback'
+import { useDrawerReturn } from '../../composables/usePageReturn'
 import { ApiError } from '../../utils/http'
 import type { EntityId } from '../../utils/decimalString'
 import ProjectActions from './ProjectActions.vue'
 import ProjectInfo from './ProjectInfo.vue'
 
-const props = defineProps<{ projectId: EntityId | null; from?: string }>()
+const props = defineProps<{ projectId: EntityId | null; from?: string; restorationKey?: string }>()
 const emit = defineEmits<{ changed: []; removed: [] }>()
 const open = defineModel<boolean>({ required: true })
+const currentId = useDrawerReturn(props.restorationKey ?? 'rd-project-overview', 'rd-project', open, () => props.projectId)
 const project = ref<Project>()
 const parentName = ref('')
 const loading = ref(false)
@@ -20,7 +22,7 @@ let generation = 0
 
 async function load() {
   const request = ++generation
-  const id = props.projectId
+  const id = currentId()
   project.value = undefined
   parentName.value = ''
   failure.value = ''
@@ -54,7 +56,7 @@ function closeAndEmit() {
   emit('removed')
 }
 
-watch([open, () => props.projectId], load, { immediate: true })
+watch([open, currentId], load, { immediate: true })
 onScopeDispose(() => { generation++ })
 </script>
 

@@ -117,7 +117,8 @@ class DatabaseViewerIntegrationTest {
             if (!fixtureStarted) return;
             jdbc.update("DELETE FROM t_document_request WHERE actor_id = ?", ADMIN);
             jdbc.update("DELETE FROM t_user_activation WHERE user_id = ?", ADMIN);
-            jdbc.update("DELETE FROM t_operation_log WHERE action = 'VIEWER_IT' AND actor_id = ?", ADMIN);
+            jdbc.update("DELETE FROM t_operation_log WHERE actor_id BETWEEN ? AND ?",
+                    ADMIN, ADMIN + SAMPLE_COUNT - 1);
             jdbc.update("DELETE FROM t_issue WHERE id BETWEEN ? AND ?", ISSUE, ISSUE + SAMPLE_COUNT - 1);
             jdbc.update("DELETE FROM t_rd_project_member WHERE project_id IN (?, ?)", PROJECT, PROJECT + 1);
             jdbc.update("DELETE FROM t_rd_project WHERE id IN (?, ?)", PROJECT, PROJECT + 1);

@@ -16,7 +16,7 @@ const router = useRouter()
 const route = useRoute()
 const { refresh } = useInboxCount()
 const { state, query, changeSize } = useListState(props.compact ? 'inbox-drawer' : 'inbox', { unread: 'false' })
-const loading = ref(false)
+const loading = ref(true)
 const failure = ref('')
 const actionError = ref('')
 const busy = ref('')
@@ -124,7 +124,7 @@ onMounted(() => { void load(); void refresh() })
       <span class="muted">共 {{ total }} 条消息</span>
     </div>
     <p v-if="actionError" class="inline-error" role="alert">{{ actionError }}</p>
-    <LoadFeedback :loading="loading" :failure="failure" @retry="load">
+    <LoadFeedback :preserve="!compact" :loading="loading" :failure="failure" @retry="load">
       <p v-if="!items.length" class="inbox-empty muted">暂无消息</p>
       <ul v-else class="inbox-items">
         <li v-for="item in items" :key="item.id" class="inbox-item">

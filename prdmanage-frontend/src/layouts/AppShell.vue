@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationNormalized } from 'vue-router'
 import { authApi } from '../api/auth'
 import { useSessionStore } from '../stores/session'
 import { themes, useThemeStore } from '../stores/theme'
@@ -45,10 +45,17 @@ const systemLinks = [
   { to: '/system/oa-sync', title: 'OA 同步配置', icon: '↻' },
   { to: '/system/file-cleanup', title: '文件清理', icon: '▱' },
   { to: '/system/database', title: '数据库查看', icon: '◰' },
+  { to: '/system/security-audit', title: '安全审核日志', icon: '☷' },
 ]
 const nickname = computed(() => session.user?.displayName ?? session.user?.userNo ?? '')
 const sectionTitle = computed(() => typeof route.meta.section === 'string' ? route.meta.section : '')
 const viewTitle = computed(() => typeof route.meta.title === 'string' ? route.meta.title : '')
+
+function viewKey(child: RouteLocationNormalized) {
+  if (child.name === 'rd-project-detail') return child.path
+  if (child.name === 'system-database' || child.name === 'analytics' || child.name === 'cockpit') return child.name
+  return child.fullPath
+}
 
 onMounted(() => {
   void refreshInbox()
@@ -142,7 +149,7 @@ async function logout() {
       </header>
       <main class="workspace-content" :aria-label="viewTitle">
         <RouterView v-slot="{ Component, route: child }">
-          <component :is="Component" :key="child.name === 'system-database' || child.name === 'analytics' ? child.name : child.fullPath" />
+          <component :is="Component" :key="viewKey(child)" />
         </RouterView>
       </main>
     </div>

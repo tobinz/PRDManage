@@ -5,6 +5,7 @@ import static com.prdmanage.module.rd.imp.RdImportTypes.*;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
+import com.prdmanage.module.system.OperationAudit;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
@@ -29,16 +30,19 @@ class RdProjectImportService {
     private final RdProjectImportRowApplier rows;
     private final TransactionTemplate tx;
     private final BusinessClock clock;
+    private final OperationAudit audit;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name("rd-project-import").factory());
 
     RdProjectImportService(RdProjectImportMapper runs, RdProjectImportWorkbookParser parser,
-                           RdProjectImportRowApplier rows, TransactionTemplate tx, BusinessClock clock) {
+                           RdProjectImportRowApplier rows, TransactionTemplate tx, BusinessClock clock,
+                           OperationAudit audit) {
         this.runs = runs;
         this.parser = parser;
         this.rows = rows;
         this.tx = tx;
         this.clock = clock;
+        this.audit = audit;
     }
 
     @PostConstruct
@@ -53,7 +57,7 @@ class RdProjectImportService {
         try {
             sheets = parse(stage);
             int records = sheets.stream().mapToInt(sheet -> sheet.rows().size()).sum();
-            id = runs.create(actor.id(), stage.fileName, sheets.size(), records, clock.utcDateTime());
+            id = createRun(actor.id(), stage.fileName, sheets.size(), records);
         } catch (RuntimeException failure) {
             stage.close();
             throw failure;
@@ -65,6 +69,14 @@ class RdProjectImportService {
             runs.finish(id, "导入工作线程未能启动", clock.utcDateTime());
         }
         return get(id);
+    }
+
+    private long createRun(long actorId, String fileName, int sheets, int records) {
+        return tx.execute(status -> {
+            long id = runs.create(actorId, fileName, sheets, records, clock.utcDateTime());
+            audit.record(actorId, "RD_PROJECT_IMPORT_RUN", id, "START");
+            return id;
+        });
     }
 
     private List<SheetSpec> parse(RdImportStaging stage) {
@@ -132,7 +144,7 @@ class RdProjectImportService {
             }
         }
         try {
-            rows.recalculate(project, run);
+            rows.recalculate(actor.id(), project, run);
             return null;
         } catch (RuntimeException failure) {
             var reason = explain(failure, "无法重新计算项目日期");

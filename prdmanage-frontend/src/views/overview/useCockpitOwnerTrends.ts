@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { IssueMetricsFilter, IssueOwnerOption, ProjectFilter } from '../../api/overview'
 import { describeError } from '../../composables/useFormFeedback'
+import { usePageReady, useScrollRetention } from '../../composables/usePageReturn'
 import { ApiError } from '../../utils/http'
 
 export const totalKey = 'TOTAL'
@@ -25,6 +26,8 @@ function useCockpitMetrics<T>(
   const loading = ref(false)
   const failure = ref('')
   let generation = 0
+  usePageReady(loading)
+  useScrollRetention(loading)
 
   async function refresh(project?: ProjectFilter) {
     const request = ++generation

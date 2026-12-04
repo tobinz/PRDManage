@@ -335,7 +335,10 @@ class RbacAuthorizationIntegrationTest {
         jdbc.sql("DELETE FROM t_rd_project WHERE id=984061").update();
         jdbc.sql("DELETE FROM t_issue_participant WHERE issue_id IN (984041,984042)").update();
         jdbc.sql("DELETE FROM t_issue WHERE id IN (984041,984042)").update();
-        jdbc.sql("DELETE FROM t_operation_log WHERE target_id BETWEEN 984001 AND 984054").update();
+        jdbc.sql("""
+                DELETE FROM t_operation_log
+                WHERE target_id BETWEEN 984001 AND 984054 OR actor_id BETWEEN 984011 AND 984054
+                """).update();
         jdbc.sql("DELETE FROM t_user_role WHERE user_id BETWEEN 984011 AND 984054").update();
         jdbc.sql("DELETE FROM t_department_role WHERE department_id BETWEEN 984001 AND 984004").update();
         jdbc.sql("DELETE FROM t_user WHERE id BETWEEN 984011 AND 984054").update();

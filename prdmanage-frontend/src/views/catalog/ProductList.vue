@@ -6,6 +6,8 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ExportDialog from '../../components/common/ExportDialog.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
@@ -25,6 +27,8 @@ const filters = computed<ProductQuery>(() => ({
 const { rows, total, loading, failure, load } = useBusinessList(state, filters, catalogApi.products)
 const selected = ref<Product>()
 const drawer = ref(false)
+const drawerResult = useRecordDrawerReturn('product-overview', 'product', drawer, selected,
+  (id, context) => catalogApi.product(context[0] === 'SOFTWARE' ? 'SOFTWARE' : 'HARDWARE', id), row => [row.productType])
 const exportOpen = ref(false)
 function summary(item: Product) {
   selected.value = item
@@ -63,11 +67,13 @@ function link(item: Product, edit = false) {
     </table>
   </BusinessResults>
   <DetailsDrawer v-model="drawer" title="产品概览">
-    <dl v-if="selected" class="record-details">
-      <dt>产品编号</dt><dd>{{ selected.productNo }}</dd><dt>产品名称</dt><dd>{{ selected.name }}</dd>
-      <dt>产品类型</dt><dd>{{ productTypes[selected.productType] }}</dd><dt>状态</dt><dd>{{ productStatuses[selected.status] }}</dd>
-      <dt>维护者</dt><dd>{{ selected.maintainerName ?? '—' }}</dd><dt>说明</dt><dd>{{ selected.description ?? '—' }}</dd>
-    </dl>
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <dl v-if="selected" class="record-details">
+        <dt>产品编号</dt><dd>{{ selected.productNo }}</dd><dt>产品名称</dt><dd>{{ selected.name }}</dd>
+        <dt>产品类型</dt><dd>{{ productTypes[selected.productType] }}</dd><dt>状态</dt><dd>{{ productStatuses[selected.status] }}</dd>
+        <dt>维护者</dt><dd>{{ selected.maintainerName ?? '—' }}</dd><dt>说明</dt><dd>{{ selected.description ?? '—' }}</dd>
+      </dl>
+    </LoadFeedback>
     <template v-if="selected" #footer><RouterLink class="button primary" :to="link(selected)">查看详情</RouterLink></template>
   </DetailsDrawer>
   <ExportDialog v-model="exportOpen" resource="products" :filters="{ ...filters }" :sort="state.sort || undefined"

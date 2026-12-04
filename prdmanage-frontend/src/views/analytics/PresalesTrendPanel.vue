@@ -4,6 +4,7 @@ import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { analyticsApi, type PresalesTrendAnalytics, type TrendGranularity } from '../../api/analytics'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { describeError } from '../../composables/useFormFeedback'
+import { usePageReady, useScrollRetention } from '../../composables/usePageReturn'
 import TrendLineChart from '../overview/TrendLineChart.vue'
 
 const props = defineProps<{ refreshKey: number }>()
@@ -13,6 +14,8 @@ const router = useRouter()
 const data = ref<PresalesTrendAnalytics>()
 const loading = ref(false)
 const failure = ref('')
+usePageReady(loading)
+useScrollRetention(loading, () => !!data.value)
 let sequence = 0
 
 const granularities: Record<TrendGranularity, string> = { MONTH: '按月', YEAR: '按年' }

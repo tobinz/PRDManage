@@ -33,6 +33,7 @@ export interface TaskQuery extends PageQuery {
   unassignedOwner?: boolean
   visibleProjectOnly?: boolean
   activeProjectOnly?: boolean
+  abnormalOnly?: boolean
   mine?: boolean
   overdue?: boolean
   superOverdue?: boolean
@@ -107,6 +108,7 @@ export interface TaskPackage extends Omit<PackageWrite, 'version'> {
   projectName: string
   projectNo: string
   packageNo: string
+  issuedBy: EntityId
   issuedByName: string
   issuedOn: string
   version: EntityVersion
@@ -188,6 +190,8 @@ export interface TaskDetail extends Task {
   participants: Participant[]
   attachments: PrivateFile[]
 }
+export type GanttOutputFormat = 'PNG' | 'PDF' | 'PRINT'
+
 export interface RdGanttGraph {
   project: Project
   packages: TaskPackage[]
@@ -215,7 +219,7 @@ const taskUrl = (id: EntityId) => `/tasks/${id}`
 
 export const projectApi = {
   list: (params: ProjectQuery) => request<Page<Project>>({ url: '/rd-projects', params }),
-  get: (id: EntityId) => request<Project>({ url: projectUrl(id) }),
+  get: (id: EntityId, signal?: AbortSignal) => request<Project>({ url: projectUrl(id), signal }),
   create: (data: ProjectWrite) => request<Project>({ method: 'post', url: '/rd-projects', data }),
   update: (id: EntityId, data: ProjectWrite) => request<Project>({ method: 'put', url: projectUrl(id), data }),
   move: (id: EntityId, parentId: EntityId | null, version: EntityVersion) =>
@@ -226,6 +230,10 @@ export const projectApi = {
     request<null>({ method: 'delete', url: projectUrl(id), params: { version } }),
   gantt: (projectId: EntityId, packageId?: EntityId, signal?: AbortSignal) =>
     request<RdGanttGraph>({ url: `${projectUrl(projectId)}/gantt`, params: { packageId }, signal }),
+  acknowledgeGanttOutput: (projectId: EntityId, format: GanttOutputFormat, packageId: EntityId | undefined,
+    signal: AbortSignal) => request<null>({
+      method: 'post', url: `${projectUrl(projectId)}/gantt/output-audit`, data: { format, packageId }, signal,
+    }),
 }
 
 export const memberApi = {
@@ -256,7 +264,7 @@ export const taskApi = {
     request<UnpackagedTaskSummary>({ url: `${projectUrl(projectId)}/tasks/unpackaged-summary` }),
   list: (params: TaskQuery, projectId?: EntityId) =>
     request<Page<Task>>({ url: projectId ? `${projectUrl(projectId)}/tasks` : '/tasks', params }),
-  get: (id: EntityId) => request<TaskDetail>({ url: taskUrl(id) }),
+  get: (id: EntityId, signal?: AbortSignal) => request<TaskDetail>({ url: taskUrl(id), signal }),
   create: (projectId: EntityId, data: TaskWrite) =>
     request<TaskDetail>({ method: 'post', url: `${projectUrl(projectId)}/tasks`, data }),
   update: (id: EntityId, data: TaskWrite) =>

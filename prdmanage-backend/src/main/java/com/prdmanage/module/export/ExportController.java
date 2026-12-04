@@ -3,6 +3,7 @@ package com.prdmanage.module.export;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.CurrentUser;
+import com.prdmanage.module.system.SecurityAuditEvents;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import java.nio.charset.StandardCharsets;
@@ -28,10 +29,12 @@ class ExportController {
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     private final ExportService service;
     private final ExportFileWriter writer;
+    private final SecurityAuditEvents audit;
 
-    ExportController(ExportService service, ExportFileWriter writer) {
+    ExportController(ExportService service, ExportFileWriter writer, SecurityAuditEvents audit) {
         this.service = service;
         this.writer = writer;
+        this.audit = audit;
     }
 
     @PostMapping("/api/{resource}/exports")
@@ -40,6 +43,7 @@ class ExportController {
                                                   @Valid @RequestBody ExportRequest request) {
         ExportResource key = ExportResource.fromPath(resource);
         var result = service.collect(actor, key, request);
+        audit.tableExport(actor.id(), key, request, result.rows().size());
         boolean spreadsheet = request.format() == ExportRequest.Format.XLSX;
         String filename = key.path() + "." + request.format().name().toLowerCase(Locale.ROOT);
         return ResponseEntity.ok().contentType(spreadsheet ? XLSX : CSV).cacheControl(CacheControl.noStore().cachePrivate())

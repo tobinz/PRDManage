@@ -29,7 +29,7 @@ function peopleFilter(ownerId: string | null): AlertPeopleFilter {
 <template>
   <section class="surface overview-panel cockpit-trends" aria-label="需求与 Bug 逾期与趋势" :aria-busy="loading">
     <header class="overview-panel-header">
-      <h2>需求与 Bug 逾期与趋势</h2>
+      <h2 id="cockpit-issue-heading" class="overview-section-heading" tabindex="-1">需求与 Bug 逾期与趋势</h2>
       <span v-if="metrics" class="overview-date">{{ metrics.businessDate }}</span>
     </header>
     <template v-if="metrics">

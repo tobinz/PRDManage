@@ -25,7 +25,7 @@ const labels: Record<RdTaskMetric, string> = {
 <template>
   <section class="surface overview-panel cockpit-trends" aria-label="研发任务 逾期与趋势" :aria-busy="loading">
     <header class="overview-panel-header">
-      <h2>研发任务 逾期与趋势</h2>
+      <h2 id="cockpit-rd-heading" class="overview-section-heading" tabindex="-1">研发任务 逾期与趋势</h2>
       <span v-if="metrics" class="overview-date">{{ metrics.businessDate }}</span>
     </header>
     <p v-if="project?.projectType === 'INTEGRATION_PROJECT'" class="overview-empty">

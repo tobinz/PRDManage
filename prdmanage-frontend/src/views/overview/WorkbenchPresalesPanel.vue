@@ -27,7 +27,7 @@ function ownerLink(owner: WorkbenchPresales['currentByOwner'][number], overdue =
 <template>
   <section class="surface overview-panel workbench-progress" aria-labelledby="workbench-presales-heading" :aria-busy="loading">
     <header class="overview-panel-header">
-      <h2 id="workbench-presales-heading">售前技术支持统计</h2>
+      <h2 id="workbench-presales-heading" class="overview-section-heading" tabindex="-1">售前技术支持统计</h2>
       <span v-if="result" class="overview-date">{{ result.businessDate }}</span>
     </header>
     <LoadFeedback v-if="loading || failure" :loading="loading" :failure="failure" @retry="load" />

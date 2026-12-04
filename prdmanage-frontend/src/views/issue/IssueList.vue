@@ -12,11 +12,13 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ExportDialog from '../../components/common/ExportDialog.vue'
 import PersonSelect from '../../components/common/PersonSelect.vue'
 import OwnerLinks from '../../components/common/OwnerLinks.vue'
 import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
-import { listDrillBack, useListReturn } from '../../composables/useListReturn'
+import { useListDrillBack, useListReturn } from '../../composables/useListReturn'
 import IssueAssociationSelect from './IssueAssociationSelect.vue'
 import IssueBulkStatusDialog from './IssueBulkStatusDialog.vue'
 import HistoricalStatusDialog from './HistoricalStatusDialog.vue'
@@ -32,7 +34,7 @@ import OaSyncDialog from './OaSyncDialog.vue'
 const session = useSessionStore()
 const oaFilters = { ALL: '全部待维护', ...reasonLabels }
 const route = useRoute()
-const returningToList = useListReturn(path => path.startsWith('/issues/') || path.startsWith('/integration-projects/'))
+const returningToList = useListReturn()
 const defaultStatus = 'UNASSIGNED,IN_PROGRESS'
 const statusFilters = {
   [defaultStatus]: '未完成（未分派+处理中）',
@@ -44,7 +46,7 @@ const params = ['rdProjectId', 'moduleItemId', 'ownerId', 'unassignedOwner', 'ov
   'superOverdue', 'completedFrom', 'completedTo', 'from',
   ...issueAssociations.map(association => association.id), 'proposedFrom', 'proposedTo']
 const queryText = (name: string) => typeof route.query[name] === 'string' ? route.query[name] as string : ''
-const drillBack = listDrillBack(route)
+const drillBack = useListDrillBack()
 const external = params.map(queryText)
 const statuses = (Array.isArray(route.query.status) ? route.query.status : [route.query.status])
   .flatMap(value => typeof value === 'string' ? value.split(',') : []).filter(value => Object.hasOwn(issueStatuses, value)).join(',')
@@ -100,6 +102,8 @@ const modules = ref<DictionaryItem[]>([])
 const projects = ref<Project[]>([])
 const selected = ref<Issue>()
 const drawerOpen = ref(false)
+const drawerResult = useRecordDrawerReturn('issue-overview', 'issue', drawerOpen, selected,
+  issueApi.get)
 const integrationProjectId = ref<string | null>(null)
 const integrationDrawerOpen = ref(false)
 const exportOpen = ref(false)
@@ -184,7 +188,7 @@ function issueLink(row: Issue, edit = false) {
 </script>
 <template>
   <div v-if="drillBack" class="form-context">
-    <RouterLink class="text-button" :to="drillBack">← {{ objectBackLabel(drillBack, '返回') }}</RouterLink>
+    <RouterLink class="text-button" data-page-return :to="drillBack">← {{ objectBackLabel(drillBack, '返回') }}</RouterLink>
   </div>
   <div class="actions page-actions">
     <HistoricalStatusDialog v-if="session.user?.systemAdmin" mode="issue" @completed="refresh" />
@@ -262,7 +266,9 @@ function issueLink(row: Issue, edit = false) {
   <IssueBulkStatusDialog v-if="batch" :target="batch.target" :rows="batch.rows"
     @close="batch = undefined" @completed="batchCompleted" @reload="refresh" />
   <DetailsDrawer v-model="drawerOpen" title="需求 / Bug 概览">
-    <IssueInfo v-if="selected" :issue="selected" />
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <IssueInfo v-if="selected" :issue="selected" />
+    </LoadFeedback>
     <template v-if="selected" #footer><RouterLink class="button primary" :to="issueLink(selected)">查看详情</RouterLink></template>
   </DetailsDrawer>
   <IntegrationProjectDrawer v-model="integrationDrawerOpen" :project-id="integrationProjectId" :from="route.fullPath" />

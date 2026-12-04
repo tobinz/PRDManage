@@ -25,12 +25,13 @@ import { COMPLETED_TASK_STATUSES, UNCOMPLETED_TASK_STATUSES, idFrom, parseTaskSt
 import { useSessionStore } from '../../stores/session'
 
 const props = defineProps<{ projects: Project[]; returning: boolean; refreshKey: number }>()
-const emit = defineEmits<{ select: [Task]; selectProject: [EntityId] }>()
+const emit = defineEmits<{ select: [Task]; selectProject: [EntityId]; selectTask: [EntityId]; selectPackage: [EntityId, EntityId] }>()
 const session = useSessionStore()
 const route = useRoute()
 const { notify } = useNotice()
 const params = ['mine', 'ownerId', 'ownerName', 'projectId', 'status', 'plannedEndBefore', 'packageId',
-  'overdue', 'superOverdue', 'completedFrom', 'completedTo', 'unassignedOwner', 'visibleProjectOnly', 'activeProjectOnly', 'from']
+  'overdue', 'superOverdue', 'completedFrom', 'completedTo', 'unassignedOwner', 'visibleProjectOnly', 'activeProjectOnly',
+  'abnormalOnly', 'from']
 const queryText = (name: string) => typeof route.query[name] === 'string' ? route.query[name] as string : ''
 const external = params.map(name => name === 'status' ? parseTaskStatuses(route.query.status) : queryText(name))
 const hasExternalFilters = external.some(Boolean)
@@ -41,7 +42,7 @@ const ownerSeed = ownerId && ownerName ? { userId: ownerId, displayName: ownerNa
 const defaultFilters = {
   q: '', mine: 'false', projectId: '', packageId: '', ownerId: '', status: '',
   plannedEndBefore: '', overdue: '', superOverdue: '', completedFrom: '', completedTo: '',
-  unassignedOwner: '', visibleProjectOnly: '', activeProjectOnly: '',
+  unassignedOwner: '', visibleProjectOnly: '', activeProjectOnly: '', abnormalOnly: '',
 }
 const { state, query, changeSize, changeSort } = useListState(cacheKey, {
   ...defaultFilters,
@@ -56,6 +57,7 @@ const { state, query, changeSize, changeSort } = useListState(cacheKey, {
   unassignedOwner: queryText('unassignedOwner') === 'true' ? 'true' : '',
   visibleProjectOnly: queryText('visibleProjectOnly') === 'true' ? 'true' : '',
   activeProjectOnly: queryText('activeProjectOnly') === 'true' ? 'true' : '',
+  abnormalOnly: queryText('abnormalOnly') === 'true' ? 'true' : '',
 }, { reset: hasExternalFilters && !props.returning })
 const filters = computed<TaskQuery>(() => ({
   q: state.filters.q.trim() || undefined, mine: state.filters.mine === 'true',
@@ -66,6 +68,7 @@ const filters = computed<TaskQuery>(() => ({
   completedFrom: state.filters.completedFrom || undefined, completedTo: state.filters.completedTo || undefined,
   unassignedOwner: state.filters.unassignedOwner === 'true',
   visibleProjectOnly: state.filters.visibleProjectOnly === 'true', activeProjectOnly: state.filters.activeProjectOnly === 'true',
+  abnormalOnly: state.filters.abnormalOnly === 'true',
 }))
 const statusChoices = computed<Record<string, string>>(() => {
   const status = state.draft.status
@@ -203,6 +206,7 @@ function refresh() {
       @change="state.draft.unassignedOwner && (state.draft.ownerId = '')" />仅无责任人</label>
     <label class="form-check"><input v-model="state.draft.visibleProjectOnly" type="checkbox" true-value="true" false-value="" />仅可见项目任务</label>
     <label class="form-check"><input v-model="state.draft.activeProjectOnly" type="checkbox" true-value="true" false-value="" />仅在研项目任务</label>
+    <label class="form-check"><input v-model="state.draft.abnormalOnly" type="checkbox" true-value="true" false-value="" />仅异常任务</label>
   </ListFilters>
   <BusinessResults title="研发任务清单" :total="total" :page-num="state.pageNum" :page-size="state.pageSize"
     :loading="loading" :failure="failure" @retry="refresh" @page="state.pageNum = $event" @size="changeSize">
@@ -218,22 +222,28 @@ function refresh() {
           :checked="allChecked" :indeterminate.prop="partlyChecked" :disabled="!selectable.length || busy" @change="checkPage" /></th>
         <th>任务编号</th><th class="table-name">任务名称</th><th class="table-name">前置任务</th>
         <th class="table-name">研发项目</th><th class="table-name">任务包</th><th class="table-summary">责任人</th>
-        <th class="table-summary">协助人</th><th class="table-summary">检查人</th><th>状态</th><th>预计完成</th><th>操作</th>
+        <th class="table-summary">协助人</th><th class="table-summary">检查人</th><th>状态</th><th>预计完成</th><th>实际完成</th><th>操作</th>
       </tr></thead>
       <tbody><tr v-for="row in rows" :key="row.id">
         <td v-if="canDelete" class="task-check"><input type="checkbox" :aria-label="`选择任务 ${row.name}`" :checked="checked.has(row.id)"
           :disabled="row.archived || busy" @change="checkRow(row.id, $event)" /></td>
         <td class="mono">{{ row.taskNo }}</td><td class="table-name"><button class="text-button" type="button" @click="emit('select', row)">{{ row.name }}</button></td>
-        <td class="table-name"><TaskPredecessors :items="row.predecessors" /></td>
+        <td class="table-name"><TaskPredecessors selectable :items="row.predecessors" @select="emit('selectTask', $event.id)" /></td>
         <td class="table-name">
           <button v-if="row.projectName" class="text-button" type="button" @click="emit('selectProject', row.projectId)">{{ row.projectName }}</button>
           <span v-else>—</span>
         </td>
-        <td class="table-name">{{ row.packageName || '—' }}</td><td class="table-summary"><OwnerLinks :owners="row.owners" @select="showPerson" /></td>
+        <td class="table-name">
+          <button v-if="row.packageId && row.packageName" class="text-button" type="button"
+            @click="emit('selectPackage', row.projectId, row.packageId)">{{ row.packageName }}</button>
+          <span v-else>—</span>
+        </td>
+        <td class="table-summary"><OwnerLinks :owners="row.owners" @select="showPerson" /></td>
         <td class="table-summary"><OwnerLinks :owners="row.assistants" @select="showPerson" /></td>
         <td class="table-summary"><OwnerLinks :owners="row.reviewers" @select="showPerson" /></td>
         <td><BusinessStatus :status="row.status" :labels="taskStatuses" :archived="row.archived" /></td>
         <td class="table-date" :class="{ required: row.overdue }">{{ row.plannedEndDate || '—' }}</td>
+        <td class="table-date" :class="{ 'task-completed-late': row.completedLate }">{{ row.actualEndDate || '—' }}</td>
         <td><div class="actions task-row-actions">
           <RouterLink class="text-button" :to="taskLink(row)">详情</RouterLink>
           <RouterLink v-if="canEdit(row)" class="text-button" :to="taskLink(row, true)">编辑</RouterLink>
@@ -261,5 +271,6 @@ function refresh() {
 <style scoped>
 .task-check { width: 36px; text-align: center; }
 .task-row-actions { flex-wrap: nowrap; }
+.task-completed-late { color: var(--warning); font-weight: 600; }
 .deletion-text { overflow-wrap: anywhere; }
 </style>

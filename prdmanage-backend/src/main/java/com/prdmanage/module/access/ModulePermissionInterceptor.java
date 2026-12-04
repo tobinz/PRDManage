@@ -14,6 +14,7 @@ import org.springframework.web.servlet.HandlerMapping;
 
 @Component
 public class ModulePermissionInterceptor implements HandlerInterceptor {
+    private static final String GANTT_OUTPUT = "/api/rd-projects/{projectId}/gantt/output-audit";
     private static final Map<String, String> MODULES = Map.ofEntries(
             Map.entry("issues", "ISSUE"), Map.entry("presales-supports", "PRESALES_SUPPORT"),
             Map.entry("tasks", "RD_TASK"), Map.entry("task-packages", "RD_TASK"),
@@ -50,13 +51,14 @@ public class ModulePermissionInterceptor implements HandlerInterceptor {
         // Workbench panels enforce the corresponding business module permissions in their services.
         if (route.contains("/comments")) return "COMMENT";
         if (route.matches("/api/rd-projects/[^/]+/tasks(?:/.*)?")) return "RD_TASK";
-        if (route.matches("/api/rd-projects/[^/]+/gantt")) return "RD_TASK";
+        if (route.equals(GANTT_OUTPUT) || route.matches("/api/rd-projects/[^/]+/gantt")) return "RD_TASK";
         if (route.matches("/api/integration-projects/[^/]+/tasks(?:/.*)?")) return "INTEGRATION_TASK";
         return MODULES.get(route.substring(5).split("/", 2)[0]);
     }
 
     private static String action(String route, String method) {
         if ("POST".equals(method) && "/api/tasks/batch-delete".equals(route)) return "DELETE";
+        if ("POST".equals(method) && GANTT_OUTPUT.equals(route)) return "VIEW";
         return switch (method) {
             case "GET", "HEAD" -> "VIEW";
             case "DELETE" -> "DELETE";

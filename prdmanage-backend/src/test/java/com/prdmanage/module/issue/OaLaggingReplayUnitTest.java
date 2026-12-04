@@ -82,7 +82,7 @@ class OaLaggingReplayUnitTest {
     void savesLaggingMappingInTimestampPreservingModeAndSkipsAnAlreadyUpgradedSource() {
         var sources = mock(OaIssueSourceMapper.class);
         var mapper = mock(IssueMapper.class);
-        var actual = new OaIssueSyncApplier(null, mapper, null, sources, null, null, null, transactions());
+        var actual = new OaIssueSyncApplier(null, mapper, null, sources, null, null, null, transactions(), mock(OperationAudit.class));
         var token = new OaWorkflowClient.Token();
         var rows = JsonNodeFactory.instance.arrayNode();
         rows.addObject().put("DANH", "OLD-1");
@@ -107,7 +107,7 @@ class OaLaggingReplayUnitTest {
     @Test
     void excludesFetchedDanhsAndRecordsMalformedRowsAsReplayFailure() {
         var sources = mock(OaIssueSourceMapper.class);
-        var actual = new OaIssueSyncApplier(null, null, null, sources, null, null, null, transactions());
+        var actual = new OaIssueSyncApplier(null, null, null, sources, null, null, null, transactions(), mock(OperationAudit.class));
         when(sources.laggingDanhs()).thenReturn(List.of("OLD-1", "LIVE", "OLD-2"));
         assertThat(actual.laggingDanhs(Set.of("LIVE"))).containsExactly("OLD-1", "OLD-2");
         when(sources.laggingRawRows("OLD-1")).thenReturn(Optional.of(JsonNodeFactory.instance.objectNode()));

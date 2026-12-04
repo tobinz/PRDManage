@@ -10,6 +10,7 @@ import ModalPanel from '../../components/common/ModalPanel.vue'
 import { describeError, useFormFeedback } from '../../composables/useFormFeedback'
 import { useListState } from '../../composables/useListState'
 import { useNotice } from '../../composables/useNotice'
+import { usePageReady, useScrollRetention } from '../../composables/usePageReturn'
 import { issueStatuses, issueTypes } from '../issue/presentation'
 import IssueMonthlyChart from './IssueMonthlyChart.vue'
 import { useSessionStore } from '../../stores/session'
@@ -118,13 +119,15 @@ function savePriority() {
 }
 
 watch([() => props.refreshKey, () => state.pageNum, () => state.pageSize, sort], load, { immediate: true })
+usePageReady(loading)
+useScrollRetention(loading)
 onBeforeUnmount(() => { disposed = true; generation++ })
 </script>
 
 <template>
   <section class="surface overview-panel workbench-issues" aria-labelledby="workbench-issue-heading">
     <header class="overview-panel-header">
-      <h2 id="workbench-issue-heading">需求与 Bug 工单统计</h2>
+      <h2 id="workbench-issue-heading" class="overview-section-heading" tabindex="-1">需求与 Bug 工单统计</h2>
       <span v-if="result" class="overview-date">{{ result.businessDate }}</span>
     </header>
     <div v-if="loading || loadFailure" class="load-feedback">

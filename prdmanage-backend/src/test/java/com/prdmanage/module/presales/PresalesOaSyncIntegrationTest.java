@@ -1,11 +1,16 @@
 package com.prdmanage.module.presales;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.prdmanage.common.BusinessClock;
+import com.prdmanage.module.system.OperationAudit;
 import com.sun.net.httpserver.HttpServer;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -39,12 +44,15 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.AopTestUtils;
 
 @EnabledIfEnvironmentVariable(named = "PRD_PRESALES_IT", matches = "true")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -65,6 +73,7 @@ class PresalesOaSyncIntegrationTest {
     @Autowired JdbcClient jdbc;
     @Autowired ObjectMapper json;
     @Autowired BusinessClock clock;
+    @SpyBean OperationAudit writes;
     @LocalServerPort int port;
 
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
@@ -226,6 +235,15 @@ class PresalesOaSyncIntegrationTest {
                 Map.of("version", doc.path("version").asText(), "versionNo", "2.0",
                         "fileId", upload("DOCUMENT_VERSION", false), "clientRequestId", tag + "-doc2"), 200);
         assertThat(next.path("savedVersion").path("id").asText()).isNotBlank();
+        String versionId = next.path("savedVersion").path("id").asText();
+        var download = binary("/documents/" + next.path("id").asText() + "/versions/" + versionId + "/download",
+                reader, null, "GET");
+        assertThat(download.statusCode()).isEqualTo(200);
+        assertThat(value("""
+                SELECT COUNT(*) FROM t_operation_log WHERE target_type='FILE' AND target_id=?
+                  AND action='DOWNLOAD_REQUESTED' AND request_id=?
+                """, next.path("savedVersion").path("fileId").asText(),
+                download.headers().firstValue("X-Request-Id").orElseThrow())).isEqualTo("1");
         var candidates = write("GET", SUPPORT + "/" + id + "/comments/mention-candidates?q=ps-admin-" + tag,
                 reader, null, 200).path("items");
         assertThat(candidates).anySatisfy(candidate -> {
@@ -323,7 +341,10 @@ class PresalesOaSyncIntegrationTest {
         var manual = write("PUT", SUPPORT + "/" + id, reader, Map.of("version", original.path("version").asText(),
                 "title", "人工标题", "solutionHtml", "<p>人工解决</p>", "reportHtml", "<p>人工报告</p>",
                 "participants", owners(readerId)), 200);
-        assertReplay(id, manual, true);
+        jdbc.sql("UPDATE t_presales_oa_source SET pending_conflict=FALSE WHERE support_id=?").param(id).update();
+        String pendingRun = assertReplay(id, manual, true);
+        assertThat(oaAuditCount(id, pendingRun)).isEqualTo("1");
+        assertThat(oaAuditCount(id, assertReplay(id, manual, true))).isEqualTo("0");
         var review = source(id);
         write("POST", SUPPORT + "/" + id + "/oa-source/acknowledge", reader,
                 Map.of("contentHash", review.path("contentHash").asText()), 200);
@@ -332,7 +353,9 @@ class PresalesOaSyncIntegrationTest {
         assertReplay(id, unrelated, false);
         REMOTE.put("SER01", List.of(incoming.deepCopy().put("KEFXQMS", "OA 后续变更内容。")
                 .put("YIJIAN_RWFZR", "OA 变更意见").put("BAOGAO1", "OA 变更报告")));
-        assertThat(runSales().path("updatedCount").asInt()).isOne();
+        var updated = runSales();
+        assertThat(updated.path("updatedCount").asInt()).isOne();
+        assertThat(oaAuditCount(id, updated.path("runId").asText())).isEqualTo("1");
         var changed = support(id);
         assertManualValues(changed);
         assertThat(changed.path("requirementHtml").asText()).contains("OA 后续变更内容");
@@ -436,7 +459,7 @@ class PresalesOaSyncIntegrationTest {
                 + " FROM t_presales_oa_source WHERE support_id=?").param(id).query(String.class).optional().orElse(null);
     }
 
-    private void assertReplay(String id, JsonNode before, boolean pending) throws Exception {
+    private String assertReplay(String id, JsonNode before, boolean pending) throws Exception {
         var rerun = runSales();
         assertThat(rerun.path("unchangedCount").asInt()).isOne();
         assertThat(rerun.path("pendingCount").asInt()).isEqualTo(pending ? 1 : 0);
@@ -444,6 +467,52 @@ class PresalesOaSyncIntegrationTest {
         assertThat(after.path("version")).isEqualTo(before.path("version"));
         assertManualValues(after);
         assertThat(source(id).path("pendingReasons").toString().contains("CONFLICT")).isEqualTo(pending);
+        return rerun.path("runId").asText();
+    }
+
+    private String oaAuditCount(String id, String runId) {
+        return value("""
+                SELECT COUNT(*) FROM t_operation_log WHERE target_type='PRESALES_SUPPORT' AND target_id=?
+                  AND action='OA_UPDATE' AND COALESCE(change_summary->>'$.runId',change_summary->>'$.oaRunId')=?
+                """, id, runId);
+    }
+
+    @Test
+    void rollsBackUncommittedOaAuditAndAuditsTheFailureDownload() throws Exception {
+        configureFlow(SALES_SYNC, "SER01");
+        String no = "SER-" + tag + "-AUDIT-FAILURE";
+        REMOTE.put("SER01", List.of(sales(no, tag + "导出验收馆", "陈验收" + tag)));
+        assertThat(runSales().path("createdCount").asInt()).isOne();
+        var current = byNumber(no);
+        String id = current.path("id").asText();
+        var manual = write("PUT", SUPPORT + "/" + id, reader, Map.of("version", current.path("version").asText(),
+                "title", "人工标题", "solutionHtml", "<p>人工解决</p>"), 200);
+        jdbc.sql("UPDATE t_presales_oa_source SET pending_conflict=FALSE WHERE support_id=?").param(id).update();
+        OperationAudit target = AopTestUtils.getUltimateTargetObject(writes);
+        doThrow(new DataAccessResourceFailureException("模拟同步审核写入失败")).when(target)
+                .record(eq(Long.valueOf(adminId)), eq("PRESALES_SUPPORT"), eq(Long.parseLong(id)), eq("OA_UPDATE"), any(JsonNode.class));
+        String runId;
+        try {
+            runId = start(SALES_SYNC);
+            var failed = done(SALES_SYNC, runId, "FAILED");
+            assertThat(failed.path("failedCount").asInt()).isOne();
+            assertThat(failed.path("failureExportable").asBoolean()).isTrue();
+            assertThat(oaAuditCount(id, runId)).isEqualTo("0");
+            assertThat(support(id).path("version")).isEqualTo(manual.path("version"));
+            assertThat(source(id).path("pendingReasons").toString()).doesNotContain("CONFLICT");
+        } finally {
+            reset(target);
+        }
+
+        String path = SALES_SYNC + "/runs/" + runId + "/failures.xlsx";
+        assertThat(binary(path, reader, null, "GET").statusCode()).isEqualTo(403);
+        var download = binary(path, admin, null, "GET");
+        assertThat(download.statusCode()).isEqualTo(200);
+        assertThat(download.body()).startsWith((byte) 'P', (byte) 'K');
+        assertThat(value("""
+                SELECT COUNT(*) FROM t_operation_log WHERE target_type='PRESALES_OA_SYNC_RUN' AND target_id=?
+                  AND action='FAILURE_EXPORT_REQUESTED' AND change_summary->>'$.format'='XLSX' AND request_id=?
+                """, runId, download.headers().firstValue("X-Request-Id").orElseThrow())).isEqualTo("1");
     }
 
     private void assertManualValues(JsonNode support) {
@@ -481,10 +550,14 @@ class PresalesOaSyncIntegrationTest {
     }
 
     private JsonNode done(String base, String id) throws Exception {
+        return done(base, id, "SUCCEEDED");
+    }
+
+    private JsonNode done(String base, String id, String expected) throws Exception {
         for (int attempt = 0; attempt < 120; attempt++) {
             var result = write("GET", base + "/runs/" + id, admin, null, 200);
             if ("DONE".equals(result.path("stage").asText())) {
-                assertThat(result.path("status").asText()).as("批次结束状态 %s", result).isEqualTo("SUCCEEDED");
+                assertThat(result.path("status").asText()).as("批次结束状态 %s", result).isEqualTo(expected);
                 return result;
             }
             Thread.sleep(100);

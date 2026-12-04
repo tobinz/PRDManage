@@ -45,7 +45,9 @@ function viewTasks(row: TaskPackage) {
 }
 
 function viewGantt(row: TaskPackage) {
-  return { path: '/tasks', query: { view: 'gantt', ganttMode: 'PACKAGE', projectId: row.projectId, packageId: row.id } }
+  return { path: '/tasks', query: {
+    view: 'gantt', ganttMode: 'PACKAGE', projectId: row.projectId, packageId: row.id, from: route.fullPath,
+  } }
 }
 
 function confirmDelete(row: TaskPackage) {

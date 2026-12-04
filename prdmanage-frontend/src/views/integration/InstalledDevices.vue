@@ -6,6 +6,8 @@ import BusinessResults from '../../components/common/BusinessResults.vue'
 import BusinessSelect from '../../components/common/BusinessSelect.vue'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
+import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import { useRecordDrawerReturn } from '../../composables/usePageReturn'
 import ListFilters from '../../components/common/ListFilters.vue'
 import ModalPanel from '../../components/common/ModalPanel.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
@@ -42,6 +44,8 @@ const filters = computed<DeviceFilter>(() => ({
 const { rows, total, loading, failure, load } = useBusinessList(state, filters, params => integrationApi.devices(props.projectId, params))
 const chosen = ref<InstalledDevice>()
 const showDetails = ref(false)
+const drawerResult = useRecordDrawerReturn('installed-device-overview', 'installed-device', showDetails, chosen,
+  id => integrationApi.device(props.projectId, id))
 const showDelete = ref(false)
 const { pending, failure: deleteError, submit } = useFormFeedback()
 const { notify } = useNotice()
@@ -100,15 +104,17 @@ function expiry(item: InstalledDevice) {
     </table>
   </BusinessResults>
   <DetailsDrawer v-model="showDetails" title="部署设备详情">
-    <dl v-if="chosen" class="record-details">
-      <dt>设备名称</dt><dd>{{ chosen.name }}</dd>
-      <dt>型号</dt><dd><RouterLink class="text-button" :to="modelLink(chosen.deviceModelId)">{{ chosen.modelName }} · {{ chosen.modelNo }}</RouterLink></dd>
-      <dt>位置</dt><dd>{{ chosen.location ?? '—' }}</dd><dt>序列号</dt><dd>{{ chosen.serialNo ?? '—' }}</dd>
-      <dt>安装日期</dt><dd>{{ chosen.installedOn ?? '—' }}</dd><dt>IP 地址</dt><dd>{{ chosen.ipAddresses.join(', ') || '—' }}</dd>
-      <dt>质保时长</dt><dd>{{ chosen.warrantyDuration && chosen.warrantyUnit ? chosen.warrantyDuration + ' ' + warrantyUnits[chosen.warrantyUnit] : '—' }}</dd>
-      <dt>质保到期日</dt><dd>{{ expiry(chosen) }}</dd><dt>质保约定依据</dt><dd>{{ chosen.warrantyRuleSource ?? '—' }}</dd>
-      <dt>定制内容</dt><dd>{{ chosen.customization ?? '—' }}</dd><dt>说明</dt><dd>{{ chosen.description ?? '—' }}</dd>
-    </dl>
+    <LoadFeedback :loading="drawerResult.loading.value" :failure="drawerResult.failure.value" @retry="drawerResult.reload">
+      <dl v-if="chosen" class="record-details">
+        <dt>设备名称</dt><dd>{{ chosen.name }}</dd>
+        <dt>型号</dt><dd><RouterLink class="text-button" :to="modelLink(chosen.deviceModelId)">{{ chosen.modelName }} · {{ chosen.modelNo }}</RouterLink></dd>
+        <dt>位置</dt><dd>{{ chosen.location ?? '—' }}</dd><dt>序列号</dt><dd>{{ chosen.serialNo ?? '—' }}</dd>
+        <dt>安装日期</dt><dd>{{ chosen.installedOn ?? '—' }}</dd><dt>IP 地址</dt><dd>{{ chosen.ipAddresses.join(', ') || '—' }}</dd>
+        <dt>质保时长</dt><dd>{{ chosen.warrantyDuration && chosen.warrantyUnit ? chosen.warrantyDuration + ' ' + warrantyUnits[chosen.warrantyUnit] : '—' }}</dd>
+        <dt>质保到期日</dt><dd>{{ expiry(chosen) }}</dd><dt>质保约定依据</dt><dd>{{ chosen.warrantyRuleSource ?? '—' }}</dd>
+        <dt>定制内容</dt><dd>{{ chosen.customization ?? '—' }}</dd><dt>说明</dt><dd>{{ chosen.description ?? '—' }}</dd>
+      </dl>
+    </LoadFeedback>
     <template v-if="writable && chosen && session.can('INTEGRATION_PROJECT', 'EDIT')" #footer><RouterLink class="button" :to="link('/' + chosen.id + '/edit')">编辑部署设备</RouterLink></template>
   </DetailsDrawer>
   <ModalPanel v-model="showDelete" title="删除部署设备" :dismissible="!pending">

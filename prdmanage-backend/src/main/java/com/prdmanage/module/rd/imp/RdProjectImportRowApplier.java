@@ -2,6 +2,7 @@ package com.prdmanage.module.rd.imp;
 
 import static com.prdmanage.module.rd.imp.RdImportTypes.*;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
@@ -153,9 +154,12 @@ class RdProjectImportRowApplier {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public void recalculate(long projectId, long runId) {
+    public void recalculate(long actorId, long projectId, long runId) {
         writable(projectId);
-        data.recalculateDates(projectId, clock.utcDateTime());
+        if (data.recalculateDates(projectId, clock.utcDateTime()) > 0) {
+            var summary = JsonNodeFactory.instance.objectNode().put("runId", Long.toString(runId));
+            audit.record(actorId, TargetType.RD_PROJECT.name(), projectId, "IMPORT_RECALCULATE", summary);
+        }
         runs.sheetFinished(runId);
     }
 

@@ -55,12 +55,14 @@ class RdTaskController {
                                  @RequestParam(defaultValue = "false") boolean unassignedOwner,
                                  @RequestParam(defaultValue = "false") boolean visibleProjectOnly,
                                  @RequestParam(defaultValue = "false") boolean activeProjectOnly,
+                                 @RequestParam(defaultValue = "false") String abnormalOnly,
                                  @RequestParam(required = false) String sort,
                                  @RequestParam(defaultValue = "1") int pageNum,
                                  @RequestParam(defaultValue = "10") int pageSize) {
         var filter = new RdTaskFilter(q, projectId, packageId, ownerId, RdTaskFilter.parseStatuses(status),
                 plannedEndBefore, mine, false, overdue, superOverdue, completedFrom, completedTo,
-                participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly);
+                participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly,
+                RdTaskFilter.parseAbnormalOnly(abnormalOnly));
         return Result.ok(tasks.list(actor, filter, sort, pageNum, pageSize));
     }
 

@@ -142,6 +142,12 @@ class FileStageIntegrationTest {
         assertThat(download.statusCode()).isEqualTo(200);
         assertThat(download.headers().firstValue("Content-Type")).contains("application/octet-stream");
         assertThat(download.body()).isEqualTo(Files.readAllBytes(attachment));
+        assertThat(jdbc.sql("""
+                SELECT COUNT(*) FROM t_operation_log WHERE target_type='FILE' AND target_id=:id
+                  AND actor_id=:actor AND action='DOWNLOAD_REQUESTED' AND request_id=:request
+                """).param("id", id).param("actor", OTHER.id())
+                .param("request", download.headers().firstValue("X-Request-Id").orElseThrow())
+                .query(Integer.class).single()).isOne();
         assertThat(download.headers().firstValue("Content-Disposition")).hasValueSatisfying(
                 value -> assertThat(value).startsWith("attachment"));
         replace(ADMIN, List.of());

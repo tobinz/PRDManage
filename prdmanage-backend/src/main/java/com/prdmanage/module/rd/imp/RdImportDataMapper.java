@@ -131,8 +131,8 @@ class RdImportDataMapper {
                 """).param("task", task).param("role", role.name()).param("person", person).param("now", now).update();
     }
 
-    void recalculateDates(long project, LocalDateTime now) {
-        jdbc.sql("""
+    int recalculateDates(long project, LocalDateTime now) {
+        return jdbc.sql("""
                 UPDATE t_rd_project p
                 JOIN (SELECT MIN(planned_end_date) start_date,MAX(planned_end_date) planned_end_date,
                              MAX(actual_end_date) actual_end_date FROM t_rd_task WHERE project_id=:id) tally

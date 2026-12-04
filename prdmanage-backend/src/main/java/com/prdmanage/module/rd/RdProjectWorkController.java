@@ -13,7 +13,10 @@ import com.prdmanage.module.rd.RdTypes.TaskDetail;
 import com.prdmanage.module.rd.RdTypes.TaskPackage;
 import com.prdmanage.module.rd.RdTypes.TaskWrite;
 import com.prdmanage.module.rd.RdTypes.UnpackagedTaskSummary;
+import com.prdmanage.module.system.SecurityAuditEvents.GanttFormat;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.time.LocalDate;
@@ -111,6 +114,15 @@ class RdProjectWorkController {
         return Result.ok(gantt.read(actor, projectId, packageId));
     }
 
+    @PostMapping("/gantt/output-audit")
+    Result<Void> auditGantt(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long projectId,
+                           @Valid @RequestBody GanttOutput input) {
+        gantt.auditOutput(actor, projectId, input.packageId(), GanttFormat.valueOf(input.format()));
+        return Result.ok(null);
+    }
+
+    record GanttOutput(@Positive Long packageId, @NotNull @Pattern(regexp = "PNG|PDF|PRINT") String format) {}
+
     @GetMapping("/tasks")
     Result<PageResult<Task>> tasks(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long projectId,
                                   @RequestParam(required = false) String q,
@@ -137,7 +149,7 @@ class RdProjectWorkController {
                                   @RequestParam(defaultValue = "10") int pageSize) {
         var filter = new RdTaskFilter(q, projectId, packageId, ownerId, RdTaskFilter.parseStatuses(status),
                 plannedEndBefore, mine, true, overdue, superOverdue, completedFrom, completedTo,
-                participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly);
+                participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly, false);
         return Result.ok(tasks.list(actor, filter, sort, pageNum, pageSize));
     }
 

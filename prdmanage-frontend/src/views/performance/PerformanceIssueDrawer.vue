@@ -8,7 +8,9 @@ import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { useBusinessList } from '../../composables/useBusinessList'
 import { issueStatuses } from '../issue/presentation'
 
-const props = defineProps<{ person: PerformanceRow; metric: PerformanceMetric; month: string; from: string }>()
+const props = defineProps<{
+  person: Pick<PerformanceRow, 'userId' | 'displayName'>; metric: PerformanceMetric; month: string; from: string
+}>()
 const open = defineModel<boolean>({ required: true })
 const page = reactive({ pageNum: 1, pageSize: 10, sort: '' })
 const filters = computed(() => ({ month: props.month, metric: props.metric }))
@@ -23,7 +25,7 @@ function changeSize(size: number) {
 
 <template>
   <DetailsDrawer v-model="open" :title="performanceMetrics[metric].label + ' · 工单清单'">
-    <p class="muted performance-context">{{ person.displayName }} · {{ month }}</p>
+    <p class="muted performance-context">{{ person.displayName ? person.displayName + ' · ' : '' }}{{ month }}</p>
     <LoadFeedback :loading="loading" :failure="failure" :empty="total === 0" @retry="load">
       <div class="table-scroll">
         <table class="list-table performance-drawer-table">

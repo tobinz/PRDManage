@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref, shallowRef } from 'vue'
-import { performanceApi, type PerformanceRow, type ScoreDetail } from '../../api/performance'
+import { performanceApi, type ScoreDetail } from '../../api/performance'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import DetailsDrawer from '../../components/common/DetailsDrawer.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { issueStatuses } from '../issue/presentation'
 
-const props = defineProps<{ person: PerformanceRow; month: string; from: string }>()
+const props = defineProps<{ person: { userId: string }; month: string; from: string }>()
 const open = defineModel<boolean>({ required: true })
 const detail = shallowRef<ScoreDetail>()
 const loading = ref(false)
