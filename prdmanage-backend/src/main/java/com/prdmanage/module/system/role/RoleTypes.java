@@ -12,7 +12,14 @@ public final class RoleTypes {
 
     public static final String SYS_ADMIN = "SYS_ADMIN";
     public static final String RD_ENGINEER = "RD_ENGINEER";
+    public static final String PRODUCT_MANAGER = "PRODUCT_MANAGER";
+    public static final String OPS_ADMIN = "OPS_ADMIN";
+    public static final String OPS_ENGINEER = "OPS_ENGINEER";
+    public static final String SALES_MANAGER = "SALES_MANAGER";
+    public static final String SALES_ADMIN = "SALES_ADMIN";
     public static final String COLLABORATOR = "COLLABORATOR";
+    public static final List<String> BUILTIN_ROLES = List.of(SYS_ADMIN, RD_ENGINEER, PRODUCT_MANAGER,
+            OPS_ADMIN, OPS_ENGINEER, SALES_MANAGER, SALES_ADMIN, COLLABORATOR);
 
     private RoleTypes() {
     }

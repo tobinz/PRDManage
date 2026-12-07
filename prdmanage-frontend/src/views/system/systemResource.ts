@@ -31,6 +31,7 @@ interface Profile {
 }
 
 export const employmentLabels: Record<EmploymentStatus, string> = { IN_SERVICE: '在职', LEFT: '离职' }
+export const DEFAULT_INITIAL_PASSWORD = '123456'
 
 export const profiles: Record<Kind, Profile> = {
   departments: {
@@ -59,7 +60,7 @@ export const profiles: Record<Kind, Profile> = {
     columns: [
       { key: 'displayName', label: '姓名' }, { key: 'userNo', label: '登录账号' },
       { key: 'departmentName', label: '所属部门' }, { key: 'jobTitle', label: '职务' },
-      { key: 'directRoles', label: '角色' }, { key: 'status', label: '账号状态' },
+      { key: 'roles', label: '角色' }, { key: 'status', label: '账号状态' },
       { key: 'employmentStatus', label: '在职状态' }, { key: 'hireDate', label: '入职日期' },
       { key: 'departureDate', label: '离职日期' },
     ],
@@ -155,7 +156,7 @@ export function fieldValues(kind: Kind, current?: SystemRecord): FormValues {
 
 export function assignedRoles(record?: SystemRecord): RoleOption[] {
   if (record && 'directRoles' in record) return record.directRoles
-  if (record && 'roles' in record) return record.roles
+  if (record && 'deptNo' in record) return record.roles
   return []
 }
 
@@ -166,8 +167,8 @@ export function roleChoices(available: RoleOption[], assigned: RoleOption[]) {
 
 export function passwordErrors(password: string, confirmation: string, field: 'initialPassword' | 'newPassword') {
   const errors: Record<string, string> = {}
-  if (!password.trim() || password.length < 8 || new TextEncoder().encode(password).length > 72) {
-    errors[field] = '密码至少 8 个字符，UTF-8 编码最长 72 字节'
+  if (!password.trim() || password.length < 6 || new TextEncoder().encode(password).length > 72) {
+    errors[field] = '密码至少 6 个字符，UTF-8 编码最长 72 字节'
   }
   if (password !== confirmation) errors.confirmation = '两次输入的密码不一致'
   return errors

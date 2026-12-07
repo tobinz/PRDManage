@@ -1,5 +1,6 @@
 package com.prdmanage.module.issue;
 
+import static com.prdmanage.module.auth.PasswordPolicy.DEFAULT_INITIAL_PASSWORD;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -243,10 +244,17 @@ class OaSyncRunIntegrationTest {
 
     private void assertImportedUser(String id, String originalId, String login) throws Exception {
         assertThat(id).isNotEqualTo(originalId);
+        assertThat(assertImportedUser(id).path("userNo").asText()).isEqualTo(login);
+    }
+
+    private JsonNode assertImportedUser(String id) throws Exception {
         var archive = api("GET", "/users/" + id, null, 200);
-        assertThat(archive.path("userNo").asText()).isEqualTo(login);
         assertThat(archive.path("status").asText()).isEqualTo("ACTIVE");
-        assertThat(archive.path("passwordSet").asBoolean()).isFalse();
+        assertThat(archive.path("departmentName").asText()).isEqualTo("研发部");
+        assertThat(archive.path("directRoles").findValuesAsText("roleCode")).contains("COLLABORATOR");
+        assertThat(archive.path("passwordSet").asBoolean()).isTrue();
+        assertThat(login(archive.path("userNo").asText(), DEFAULT_INITIAL_PASSWORD, 200)).isNotBlank();
+        return archive;
     }
 
     @Test
@@ -375,14 +383,17 @@ class OaSyncRunIntegrationTest {
         execute("UPDATE t_issue_oa_source SET mapping_version=2 WHERE issue_id=" + resolvedId);
         execute("UPDATE t_issue SET closed_on='2026-11-25' WHERE id=" + closedId);
         closed.remove("GUIDRQ");
-        closed.put("WENTCLGCS", tag + "新待激活工程师");
+        closed.put("WENTCLGCS", tag + "新工程师");
         String resolvedVersion = issueVersion(resolvedId);
         String replay = start();
         awaitStatus(replay, "SUCCEEDED");
         assertCounts(replay, 0, 2, 0, 0);
         var reopened = assertLifecycle("V2C", "IN_PROGRESS", null);
         assertThat(reopened.path("closedOn").asText()).isEqualTo("2026-11-25");
-        assertThat(reopened.path("participants").get(0).path("userId").asText()).isEqualTo(owner);
+        assertThat(reopened.path("participants").size()).isOne();
+        String replacement = reopened.path("participants").get(0).path("userId").asText();
+        assertThat(replacement).isNotEqualTo(owner);
+        assertThat(assertImportedUser(replacement).path("displayName").asText()).isEqualTo(closed.get("WENTCLGCS"));
         assertThat(assertLifecycle("V2R", "IN_PROGRESS", null).path("resolvedOn").isNull()).isTrue();
         assertThat(Long.parseLong(issueVersion(closedId))).isEqualTo(Long.parseLong(version) + 1);
         assertThat(Long.parseLong(issueVersion(resolvedId))).isEqualTo(Long.parseLong(resolvedVersion) + 1);
@@ -784,7 +795,7 @@ class OaSyncRunIntegrationTest {
     }
 
     @Test
-    void protectsActiveOwnersAndValidFieldsDuringReplay() throws Exception {
+    void replacesUnconfirmedOwnersAndPreservesValidFieldsDuringReplay() throws Exception {
         Files.createFile(work.resolve("release"));
         var input = mappedRow("OWNER", "工程师验收", "客户");
         insertUser(tag + "工程师甲OWNER", "ACTIVE");
@@ -792,16 +803,49 @@ class OaSyncRunIntegrationTest {
         awaitStatus(start(), "SUCCEEDED");
         String issue = sourceIssue("OWNER");
         execute("UPDATE t_issue SET status='IN_PROGRESS' WHERE id=" + issue);
-        input.put("WENTCLGCS", tag + "候选待激活");
+        String replacement = tag + "候选工程师";
+        input.put("WENTCLGCS", replacement);
         input.put("DINGZHIDJLX", "长".repeat(121));
         input.put("YUJJCRQ", "2026/02/30 10:00");
         awaitStatus(start(), "SUCCEEDED");
         var detail = api("GET", "/issues/" + issue, null, 200);
-        assertThat(detail.path("participants").toString()).contains(tag + "工程师甲OWNER", "\"status\":\"ACTIVE\"");
+        assertThat(detail.path("participants").size()).isOne();
+        String newOwner = detail.path("participants").get(0).path("userId").asText();
+        assertThat(assertImportedUser(newOwner).path("displayName").asText()).isEqualTo(replacement);
         assertThat(detail.path("customIntegrationType").asText()).isEqualTo("协议对接");
         assertThat(detail.path("requiredCompletionDate").asText()).isEqualTo("2026-11-30");
-        assertThat(value("SELECT pending_conflict FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo("1");
-        assertThat(value("SELECT COUNT(*) FROM t_user WHERE display_name='" + tag + "候选待激活'")).isEqualTo("0");
+        assertPendingConflict(issue, "1");
+    }
+
+    @Test
+    void autoArchivesBothOwnersAndReplacesTheUnconfirmedAssignment() throws Exception {
+        Files.createFile(work.resolve("release"));
+        var input = mappedRow("REASSIGN", "自动改派验收", "客户");
+        String original = tag + "原责任人";
+        String replacement = tag + "新责任人";
+        input.put("WENTCLGCS", original);
+        rows = List.of(input);
+        awaitStatus(start(), "SUCCEEDED");
+        String issue = sourceIssue("REASSIGN");
+        String originalId = assertSingleImportedOwner(issue, original);
+        assertPendingConflict(issue, "0");
+        long people = Long.parseLong(value("SELECT COUNT(*) FROM t_user"));
+
+        input.put("WENTCLGCS", replacement);
+        String run = start();
+        awaitStatus(run, "SUCCEEDED");
+        assertCounts(run, 0, 1, 0, 0);
+        assertThat(assertSingleImportedOwner(issue, replacement)).isNotEqualTo(originalId);
+        assertThat(Long.parseLong(value("SELECT COUNT(*) FROM t_user"))).isEqualTo(people + 1);
+        assertPendingConflict(issue, "0");
+    }
+
+    private String assertSingleImportedOwner(String issue, String name) throws Exception {
+        var people = api("GET", "/issues/" + issue, null, 200).path("participants");
+        assertThat(people.size()).isOne();
+        String id = people.get(0).path("userId").asText();
+        assertThat(assertImportedUser(id).path("displayName").asText()).isEqualTo(name);
+        return id;
     }
 
     @Test
@@ -821,6 +865,7 @@ class OaSyncRunIntegrationTest {
         var detail = api("GET", "/issues/" + issue, null, 200);
         assertThat(detail.path("participants").size()).isOne();
         assertThat(detail.path("participants").get(0).path("userId").asText()).isEqualTo(actor);
+        assertPendingConflict(issue, "1");
     }
 
     @Test
@@ -1320,11 +1365,12 @@ class OaSyncRunIntegrationTest {
         String product = tag + "型号" + suffix;
         String requester = tag + "申请人" + suffix;
         assertThat(value("SELECT COUNT(*) FROM t_user WHERE display_name='" + requester
-                + "' AND status='ACTIVE' AND password_hash IS NULL AND is_system_admin=0"
+                + "' AND status='ACTIVE' AND password_hash IS NOT NULL AND is_system_admin=0"
                 + " AND REGEXP_LIKE(user_no,'^[a-z0-9]+$','c')"))
                 .isEqualTo(count);
         assertThat(value("SELECT COUNT(*) FROM t_user WHERE display_name IN ('" + tag + "工程师甲" + suffix + "','"
-                + tag + "工程师乙" + suffix + "') AND REGEXP_LIKE(user_no,'^[a-z0-9]+$','c')"))
+                + tag + "工程师乙" + suffix + "') AND password_hash IS NOT NULL"
+                + " AND REGEXP_LIKE(user_no,'^[a-z0-9]+$','c')"))
                 .isEqualTo(count.equals("1") ? "2" : "0");
         assertThat(value("SELECT COUNT(*) FROM t_integration_project WHERE name='" + project
                 + "' AND REGEXP_LIKE(project_no,'^OA-P-[0-9]{5}$','c')")).isEqualTo(count);

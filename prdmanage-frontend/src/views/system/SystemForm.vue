@@ -13,7 +13,10 @@ import { isDecimalString } from '../../utils/decimalString'
 import { flattenDepartments, type DepartmentOption } from './departmentOptions'
 import RoleChoices from './role/RoleChoices.vue'
 import RoleNames from './role/RoleNames.vue'
-import { assignedRoles, employmentLabels, fieldValues, listPath, passwordErrors, profiles, roleChoices, saveRecord, systemResource, type Kind, type SystemRecord } from './systemResource'
+import {
+  assignedRoles, DEFAULT_INITIAL_PASSWORD, employmentLabels, fieldValues, listPath, passwordErrors,
+  profiles, roleChoices, saveRecord, systemResource, type Kind, type SystemRecord,
+} from './systemResource'
 
 const route = useRoute()
 const router = useRouter()
@@ -38,8 +41,8 @@ const seed = ref<UserOption>()
 const loading = ref(true)
 const loadError = ref('')
 const createsUser = kind === 'users' && !id
-const initialPassword = ref('')
-const confirmation = ref('')
+const initialPassword = ref(createsUser ? DEFAULT_INITIAL_PASSWORD : '')
+const confirmation = ref(createsUser ? DEFAULT_INITIAL_PASSWORD : '')
 const { pending, failure, fields, submit } = useFormFeedback()
 const { notify } = useNotice()
 

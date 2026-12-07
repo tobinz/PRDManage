@@ -55,6 +55,6 @@ onMounted(load)
       <RecordDetails :kind="kind" :record="record" :departments="departments" :leaders="leaders" />
     </section>
     <UserRoleSection v-if="record && 'directRoles' in record" :user="record" @updated="record = $event" />
-    <DepartmentRoleSection v-if="record && 'roles' in record" :department="record" @updated="record = $event" />
+    <DepartmentRoleSection v-if="record && 'deptNo' in record" :department="record" @updated="record = $event" />
   </LoadFeedback>
 </template>

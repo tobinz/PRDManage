@@ -1,0 +1,573 @@
+{
+  "schema_version": "1.0",
+  "toolkit_version": "0.1.0",
+  "run_id": "prd-org-20261207-01-review",
+  "skill": "ewan-plan-review",
+  "mode": "review",
+  "status": "complete",
+  "verdict": "fail",
+  "review_mode": "independent",
+  "delegation": {
+    "role": "ewan-plan-reviewer",
+    "skill": "ewan-plan-review",
+    "run_id": "prd-org-20261207-01-review",
+    "dispatcher_id": "/root",
+    "record_path": "plan/plan-review-reports/20261207-01-组织修改/dispatch.json",
+    "record_sha256": "ac9caa3da2214384dc28363d25bdc9f34f09384a375d3972e13c40ad24f6022e"
+  },
+  "subject": {
+    "files": [
+      {
+        "path": "AGENTS.md",
+        "state": "present",
+        "sha256": "46b127a4c109d078b3c9c05c4826bae521821309f7e3eb669034ae32171bd2e7"
+      },
+      {
+        "path": "plan/plan-20261206-01-组织修改.md",
+        "state": "present",
+        "sha256": "17b654ce9769722f1ee0020e1a25dd1cad27c1d65f6813e18978f166fec854fd"
+      },
+      {
+        "path": "prompt/prompt-20261206-01-组织修改.md",
+        "state": "present",
+        "sha256": "d98febff9b68e81adf49c5369e96fa4d66d5a2dff5b0aba8340320d1f77ae1a6"
+      }
+    ],
+    "git": null
+  },
+  "environment": {
+    "host": "PRDManage 本地工作区",
+    "model": "unavailable",
+    "runtime": "Codex"
+  },
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "high",
+      "check": "OA 责任人回放",
+      "location": "plan/plan-20261206-01-组织修改.md:127",
+      "problem": "T04 规定自动建档「将 passwordHash 参数由 null 改为」默认密码哈希。OA 同时用启用且已设密判定责任人是否受保护。",
+      "trigger": "无人工确认的工单原责任人由 OA 自动建档，下一次 OA 指派改为系统里尚无档案的单一工程师。",
+      "impact": "设密后会保留旧责任人、跳过新工程师建档并标记冲突。既有测试覆盖原本已经设密的责任人，未区分这次扩大保护的人员。",
+      "fix": "在 T01 设密迁移和 T04 的 OA 部分落地前确认应随 OA 换人还是保留旧人。用同一工单回放两次核对负责人、人员建档数与冲突状态；同步 model.md 中仍写空密码的 OA 章节。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Pick",
+        "Merge",
+        "OA",
+        "D",
+        "M"
+      ]
+    },
+    {
+      "id": "F2",
+      "severity": "high",
+      "check": "新建管理员凭据",
+      "location": "plan/plan-20261206-01-组织修改.md:127",
+      "problem": "T04 规定「为 null 或空白时取」默认初始密码，T02 还将密码和确认框预填相同值。",
+      "trigger": "手工建档同时直接分配 SYS_ADMIN，或通过旧接口设置 systemAdmin=true 且未覆盖默认角色。",
+      "impact": "新建的系统管理员也能用全员相同的初始密码登录。V19 对存量管理员的保护覆盖不到这两个新建入口。",
+      "fix": "在管理员建档入口上线前明确特权账号的凭据规则。建议按最终授予的角色判断，对管理员要求单独设密，并在服务端校验，前端同步取消默认值。用两种赋权入口核对，普通人员按已确认规则验收。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "User",
+        "Bind",
+        "Form"
+      ]
+    },
+    {
+      "id": "F3",
+      "severity": "medium",
+      "check": "部门增量迁移",
+      "location": "plan/plan-20261206-01-组织修改.md:88",
+      "problem": "T01 对同编码或同名旧部门只列出层级、状态、排序和版本的更新，V01 要求编码与名称成对匹配。",
+      "trigger": "例如既有“运维部”编码为 OPS_OLD，或 OPS 已使用别名。",
+      "impact": "旧行会变成一级启用部门，编码与名称仍可能不符合 V01；若编码与名称命中两条记录，成员和角色归属也需区分。",
+      "fix": "实施 T01 时在 V18 副本先核对命中关系。唯一匹配的按原 ID 同时写目标编码和名称，保留成员及角色；交叉命中或多个同名先列出并确认归属。以一条同名异码旧部门验证。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Dept"
+      ]
+    },
+    {
+      "id": "F4",
+      "severity": "medium",
+      "check": "用户和部门详情分支",
+      "location": "plan/plan-20261206-01-组织修改.md:102",
+      "problem": "T02 认为组件「已原生支持」roles，遗漏 SystemDetail.vue 第58行以 roles 属性识别部门的现有条件。",
+      "trigger": "User 接口增加 roles 后，用户同时命中 UserRoleSection 与 DepartmentRoleSection。",
+      "impact": "类型检查无法将对象收窄为 Department；若绕过检查，用户 ID 会被当作部门 ID 查询成员或保存角色。",
+      "fix": "将 SystemDetail.vue 纳入 T02，用部门独有的 deptNo 判断；按正常构建执行 type-check，并分别打开用户、部门详情验证各自的角色维护区。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Tree",
+        "Sect",
+        "Build"
+      ]
+    },
+    {
+      "id": "F5",
+      "severity": "medium",
+      "check": "同名角色的界面展示",
+      "location": "plan/plan-20261206-01-组织修改.md:102",
+      "problem": "目标写明「也不重复展示同名角色」，通用 RoleNames 按每个角色 ID 输出名称。",
+      "trigger": "两个启用角色编码不同、显示名称相同，均由直接或部门分配给同一人。",
+      "impact": "即使后端正确按角色 ID 合并了直接、继承关系，用户清单、抽屉和详情仍会出现两个同名标签。",
+      "fix": "API 继续按 ID 返回所有有效角色；仅在用户只读汇总展示处对已排序的名称去重。用同名不同编码的两个角色核对展示一次，编辑仍可分辨两个分配。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "V16",
+        "Names"
+      ]
+    },
+    {
+      "id": "F6",
+      "severity": "medium",
+      "check": "既有角色扩权核对",
+      "location": "plan/plan-20261206-01-组织修改.md:88",
+      "problem": "T01 用「尚无任何 t_role_permission 记录」作为补齐默认权限的依据，既有管理界面也能显式清空授权。",
+      "trigger": "与预置角色同编码的自定义角色此前已分配给用户或部门，管理员已清空其权限。",
+      "impact": "按 A2 补齐后，其既有成员将得到 12 个模块的默认操作和适用模块 ALL 数据范围。",
+      "fix": "执行 V19 前在副本列出同码角色的状态、已有权限和成员，区分新角色与清空过的旧角色。若命中，记录并核对实际新增授权，按计划的变更流程处理需要保留空授权的例外。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "V16",
+        "Grants"
+      ]
+    },
+    {
+      "id": "F7",
+      "severity": "medium",
+      "check": "发布状态与冷备",
+      "location": "plan/plan-20261206-01-组织修改.md:144",
+      "problem": "T05 写「--activate-only 完成停机同批冷备」，发布脚本仅在调用前工作区 running 且目标版本不同时才拍快照。",
+      "trigger": "正式工作区已停止，执行既有候选包的激活命令。",
+      "impact": "脚本可以成功切换 current，但继续保持停机，本次备份与 V19 迁移均未执行。",
+      "fix": "T05 切换前核对工作区状态和原版本。running 走既有脚本；stopped 先取得可校验的同批冷备，再按上线安排切换并启动。验收核对新实例、V19 记录和本批备份。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Pub",
+        "RB"
+      ]
+    },
+    {
+      "id": "F8",
+      "severity": "medium",
+      "check": "保留 V19 的程序回切",
+      "location": "plan/plan-20261206-01-组织修改.md:153",
+      "problem": "回切描述为「仅在回切期间暂回到旧版 8 位改密校验与原角色列展示」，旧版外部人员建档仍写入空哈希。",
+      "trigger": "保留已迁移数据库，回切 v1.19.0 后 OA 或研发 Excel 导入创建了人员，再升回 v1.20.0。",
+      "impact": "已成功的 V19 不会再应用，回切期间新增人员仍未设密，无法按 V04 默认密码登录。",
+      "fix": "仅在回切窗口暂停会创建人员的 OA 同步与 Excel 导入，或记录期间新增人员，回升时定向补齐仍未设密的普通账号并抽验登录。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "User",
+        "Fly"
+      ]
+    }
+  ],
+  "unchecked": [],
+  "evidence": [
+    {
+      "id": "P",
+      "path": "plan/plan-20261206-01-组织修改.md",
+      "sha256": "17b654ce9769722f1ee0020e1a25dd1cad27c1d65f6813e18978f166fec854fd",
+      "summary": "本次审核的 1.0.0 计划。"
+    },
+    {
+      "id": "R",
+      "path": "prompt/prompt-20261206-01-组织修改.md",
+      "sha256": "d98febff9b68e81adf49c5369e96fa4d66d5a2dff5b0aba8340320d1f77ae1a6",
+      "summary": "部门、角色、展示及统一人员密码需求。"
+    },
+    {
+      "id": "A",
+      "path": "AGENTS.md",
+      "sha256": "46b127a4c109d078b3c9c05c4826bae521821309f7e3eb669034ae32171bd2e7",
+      "summary": "项目开工、验证、回退及风险分级约束。"
+    },
+    {
+      "id": "S",
+      "path": "plan/plan-review-reports/20261207-01-组织修改/structure.json",
+      "sha256": "66ba6a9adc6036d4ec74aed5fd04b770e0c667eb58c4aa41f219ea349567d194",
+      "summary": "结构检查 5 个任务、5 项验收，零错误、零警告。"
+    },
+    {
+      "id": "D",
+      "path": "design/详细设计.md",
+      "sha256": "3f67f70310d5bc29a6cce97de6ac79d778946198ace4ae466cb6e68d9203d655",
+      "summary": "第357行定义已设密与人工确认的责任人保护。"
+    },
+    {
+      "id": "M",
+      "path": "design/model.md",
+      "sha256": "305e4896918ac91ccc0f96f1e19399bf41b4802049e81ff106e86df68638f0a8",
+      "summary": "第296、307、360行描述 OA 建档初值及回放。"
+    },
+    {
+      "id": "Pub",
+      "path": "deploy/publish-local.py",
+      "sha256": "19151c8f41494d862edb39eab44267077b83db13faadc77ed3b9dff6c1e17853",
+      "summary": "第129–139行按激活前运行状态决定冷备、切换与启动。"
+    },
+    {
+      "id": "RB",
+      "path": "deploy/README.md",
+      "sha256": "0b8acfc848b371b3b1c5f87157c247f401a5466c4c4c1e4972b59ba7405bcc18",
+      "summary": "第20–25行记载工作区发布与回退入口。"
+    },
+    {
+      "id": "Pick",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/module/issue/OaIssueReferenceMapper.java",
+      "sha256": "a02bc2168f2ff4b80326b9410f8ca9102277261ec2f30b3cb492bdb96385d7e3",
+      "summary": "第12–13行定义人员可用与已设密条件。"
+    },
+    {
+      "id": "Merge",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/module/issue/OaIssueMerge.java",
+      "sha256": "4119da6443ed55d40a2abb44a9d61554e221ff86b8e48014f0fd422a5c338d86",
+      "summary": "第109–129行决定是否创建候选及更换责任人。"
+    },
+    {
+      "id": "OA",
+      "path": "prdmanage-backend/src/test/java/com/prdmanage/module/issue/OaSyncRunIntegrationTest.java",
+      "sha256": "9dbcddb8454d69fa5faee9595463d9459ba3a49dc925c024ddfcba5467c5f633",
+      "summary": "第787–805行覆盖已设密原责任人、全新候选和冲突。"
+    },
+    {
+      "id": "User",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/module/system/UserService.java",
+      "sha256": "ecb6cd1f86c6bf2da23a24411da652441417adea4a24acc96374d843c0e75175",
+      "summary": "第84–96行处理手工新建与授权，第99–114行共用外部建档。"
+    },
+    {
+      "id": "Bind",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/module/system/SystemRoleAssignments.java",
+      "sha256": "613020e8f102ef9899dee89a9e6da6a8343ae936b04c49621e0d97722238f600",
+      "summary": "setUserRoles 根据 SYS_ADMIN 同步管理员标志。"
+    },
+    {
+      "id": "Form",
+      "path": "prdmanage-frontend/src/views/system/SystemForm.vue",
+      "sha256": "70c410cc2d7757010c163993446d2cbe670b047aca587380bf846d58538a6a14",
+      "summary": "新建用户页同时提交初始密码和角色。"
+    },
+    {
+      "id": "Dept",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/module/system/DepartmentMapper.java",
+      "sha256": "603e877133db88a13bd8fcb8e76f03d6031c307fbc73308125de29dfe6ec4bac",
+      "summary": "第68–83行显示部门编码、名称均可维护。"
+    },
+    {
+      "id": "Tree",
+      "path": "prdmanage-frontend/src/views/system/SystemDetail.vue",
+      "sha256": "2228292406e4a720f90defad4dec732da218e3d4488585c9aa708a13496686db",
+      "summary": "第57–58行分别使用 directRoles、roles 判断用户及部门。"
+    },
+    {
+      "id": "Sect",
+      "path": "prdmanage-frontend/src/views/system/DepartmentRoleSection.vue",
+      "sha256": "1c2149cf87b7d8e1bba934cc81e285112afc3bbe96e7de532cafb227ef27a449",
+      "summary": "第26、51行用传入的 ID 加载部门成员及保存部门角色。"
+    },
+    {
+      "id": "Names",
+      "path": "prdmanage-frontend/src/views/system/role/RoleNames.vue",
+      "sha256": "754c413a68f6cfb0495cdec16b687edc9498ac6a45e99ba670d1a8684dfc501f",
+      "summary": "第7–8行逐条按角色 ID 渲染名称。"
+    },
+    {
+      "id": "V16",
+      "path": "prdmanage-backend/src/main/resources/db/migration/V16__roles_and_permissions.sql",
+      "sha256": "89612795598a186ad59dcdf74bde90989dae10c8ac593a132027a915c46328bf",
+      "summary": "第1–17行角色编码唯一，名称允许重复。"
+    },
+    {
+      "id": "Grants",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/module/system/permission/PermissionMapper.java",
+      "sha256": "6db1057e5cfb13aed79dd730dcb977cb93a04022960fffe00f806a565ae5ef68",
+      "summary": "第99–112行关闭最后一项菜单及操作后允许权限为零行。"
+    },
+    {
+      "id": "Fly",
+      "path": "prdmanage-backend/src/main/java/com/prdmanage/config/DatabaseMigration.java",
+      "sha256": "b108bc0117f51d91deb61731010c0a7044a5c6a2cd7c5c004a6f4d5c348edc46",
+      "summary": "使用 Flyway 的 migrate 和 future 兼容配置。"
+    },
+    {
+      "id": "Build",
+      "path": "prdmanage-frontend/package.json",
+      "sha256": "48f500f7762a4d4357f84741e88eee7fa516dab25017dc5041c96f9348713d88",
+      "summary": "build 命令先 type-check，再构建。"
+    }
+  ],
+  "coverage": [
+    {
+      "id": "1",
+      "status": "checked",
+      "note": "三波任务依赖和主要写入边界清楚。",
+      "evidence_ids": [
+        "P",
+        "S"
+      ]
+    },
+    {
+      "id": "2",
+      "status": "failed",
+      "note": "T02 遗漏 SystemDetail.vue 的类型判别。",
+      "evidence_ids": [
+        "P",
+        "Tree"
+      ]
+    },
+    {
+      "id": "3",
+      "status": "failed",
+      "note": "OA 责任人保护和新建特权账号需要明确口径。",
+      "evidence_ids": [
+        "P",
+        "R",
+        "Pick",
+        "Merge",
+        "User"
+      ]
+    },
+    {
+      "id": "4",
+      "status": "failed",
+      "note": "增量部门更新和角色权限初始化须核对存量数据。",
+      "evidence_ids": [
+        "P",
+        "Dept",
+        "Grants"
+      ]
+    },
+    {
+      "id": "5",
+      "status": "checked",
+      "note": "存量已设密账号、admin 首次引导及凭据日志边界明确。",
+      "evidence_ids": [
+        "P",
+        "A"
+      ]
+    },
+    {
+      "id": "6",
+      "status": "failed",
+      "note": "V01 的编码名称配对、V03 同名角色、V04 的管理员和 OA 链路需要补齐。",
+      "evidence_ids": [
+        "P",
+        "V16",
+        "Names",
+        "Merge",
+        "User"
+      ]
+    },
+    {
+      "id": "7",
+      "status": "failed",
+      "note": "角色字段与详情组件、设密与 OA 回放有跨模块影响。",
+      "evidence_ids": [
+        "P",
+        "Tree",
+        "Merge"
+      ]
+    },
+    {
+      "id": "8",
+      "status": "failed",
+      "note": "冷备前置状态和旧包期间新建人员的恢复路径需要补齐。",
+      "evidence_ids": [
+        "P",
+        "Pub",
+        "User"
+      ]
+    },
+    {
+      "id": "9",
+      "status": "checked",
+      "note": "计划已声明业务口径变更、版本递增和重新评审流程。",
+      "evidence_ids": [
+        "P",
+        "A"
+      ]
+    }
+  ],
+  "executions": [
+    {
+      "id": "structure",
+      "acceptance_ids": [
+        "1",
+        "2",
+        "6"
+      ],
+      "command": [
+        "python3",
+        "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+        "plan/plan-20261206-01-组织修改.md",
+        "--repo",
+        ".",
+        "--json"
+      ],
+      "cwd": "/Users/software/PRDManage",
+      "started_at": "2026-12-07T09:44:52.751464+08:00",
+      "finished_at": "2026-12-07T09:44:52.775948+08:00",
+      "returncode": 0,
+      "outcome": "passed",
+      "log_evidence_id": "S",
+      "source_unchanged": true
+    }
+  ],
+  "policy_id": "formal-review",
+  "summary": "修完可开工。优先明确 OA 换负责人和新建系统管理员凭据这两项业务后果。无依赖工作可并行开展，部门匹配、只读展示和回切处置分别在对应步骤完成。未运行构建、迁移或发布，生产库是否存在冲突记录需在实施时核对。",
+  "plan": "plan/plan-20261206-01-组织修改.md",
+  "issues_found": 8,
+  "severity": {
+    "critical": 0,
+    "high": 2,
+    "medium": 6,
+    "low": 0
+  },
+  "issues": [
+    {
+      "id": "F1",
+      "severity": "high",
+      "check": "OA 责任人回放",
+      "location": "plan/plan-20261206-01-组织修改.md:127",
+      "problem": "T04 规定自动建档「将 passwordHash 参数由 null 改为」默认密码哈希。OA 同时用启用且已设密判定责任人是否受保护。",
+      "trigger": "无人工确认的工单原责任人由 OA 自动建档，下一次 OA 指派改为系统里尚无档案的单一工程师。",
+      "impact": "设密后会保留旧责任人、跳过新工程师建档并标记冲突。既有测试覆盖原本已经设密的责任人，未区分这次扩大保护的人员。",
+      "fix": "在 T01 设密迁移和 T04 的 OA 部分落地前确认应随 OA 换人还是保留旧人。用同一工单回放两次核对负责人、人员建档数与冲突状态；同步 model.md 中仍写空密码的 OA 章节。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Pick",
+        "Merge",
+        "OA",
+        "D",
+        "M"
+      ]
+    },
+    {
+      "id": "F2",
+      "severity": "high",
+      "check": "新建管理员凭据",
+      "location": "plan/plan-20261206-01-组织修改.md:127",
+      "problem": "T04 规定「为 null 或空白时取」默认初始密码，T02 还将密码和确认框预填相同值。",
+      "trigger": "手工建档同时直接分配 SYS_ADMIN，或通过旧接口设置 systemAdmin=true 且未覆盖默认角色。",
+      "impact": "新建的系统管理员也能用全员相同的初始密码登录。V19 对存量管理员的保护覆盖不到这两个新建入口。",
+      "fix": "在管理员建档入口上线前明确特权账号的凭据规则。建议按最终授予的角色判断，对管理员要求单独设密，并在服务端校验，前端同步取消默认值。用两种赋权入口核对，普通人员按已确认规则验收。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "User",
+        "Bind",
+        "Form"
+      ]
+    },
+    {
+      "id": "F3",
+      "severity": "medium",
+      "check": "部门增量迁移",
+      "location": "plan/plan-20261206-01-组织修改.md:88",
+      "problem": "T01 对同编码或同名旧部门只列出层级、状态、排序和版本的更新，V01 要求编码与名称成对匹配。",
+      "trigger": "例如既有“运维部”编码为 OPS_OLD，或 OPS 已使用别名。",
+      "impact": "旧行会变成一级启用部门，编码与名称仍可能不符合 V01；若编码与名称命中两条记录，成员和角色归属也需区分。",
+      "fix": "实施 T01 时在 V18 副本先核对命中关系。唯一匹配的按原 ID 同时写目标编码和名称，保留成员及角色；交叉命中或多个同名先列出并确认归属。以一条同名异码旧部门验证。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Dept"
+      ]
+    },
+    {
+      "id": "F4",
+      "severity": "medium",
+      "check": "用户和部门详情分支",
+      "location": "plan/plan-20261206-01-组织修改.md:102",
+      "problem": "T02 认为组件「已原生支持」roles，遗漏 SystemDetail.vue 第58行以 roles 属性识别部门的现有条件。",
+      "trigger": "User 接口增加 roles 后，用户同时命中 UserRoleSection 与 DepartmentRoleSection。",
+      "impact": "类型检查无法将对象收窄为 Department；若绕过检查，用户 ID 会被当作部门 ID 查询成员或保存角色。",
+      "fix": "将 SystemDetail.vue 纳入 T02，用部门独有的 deptNo 判断；按正常构建执行 type-check，并分别打开用户、部门详情验证各自的角色维护区。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Tree",
+        "Sect",
+        "Build"
+      ]
+    },
+    {
+      "id": "F5",
+      "severity": "medium",
+      "check": "同名角色的界面展示",
+      "location": "plan/plan-20261206-01-组织修改.md:102",
+      "problem": "目标写明「也不重复展示同名角色」，通用 RoleNames 按每个角色 ID 输出名称。",
+      "trigger": "两个启用角色编码不同、显示名称相同，均由直接或部门分配给同一人。",
+      "impact": "即使后端正确按角色 ID 合并了直接、继承关系，用户清单、抽屉和详情仍会出现两个同名标签。",
+      "fix": "API 继续按 ID 返回所有有效角色；仅在用户只读汇总展示处对已排序的名称去重。用同名不同编码的两个角色核对展示一次，编辑仍可分辨两个分配。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "V16",
+        "Names"
+      ]
+    },
+    {
+      "id": "F6",
+      "severity": "medium",
+      "check": "既有角色扩权核对",
+      "location": "plan/plan-20261206-01-组织修改.md:88",
+      "problem": "T01 用「尚无任何 t_role_permission 记录」作为补齐默认权限的依据，既有管理界面也能显式清空授权。",
+      "trigger": "与预置角色同编码的自定义角色此前已分配给用户或部门，管理员已清空其权限。",
+      "impact": "按 A2 补齐后，其既有成员将得到 12 个模块的默认操作和适用模块 ALL 数据范围。",
+      "fix": "执行 V19 前在副本列出同码角色的状态、已有权限和成员，区分新角色与清空过的旧角色。若命中，记录并核对实际新增授权，按计划的变更流程处理需要保留空授权的例外。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "V16",
+        "Grants"
+      ]
+    },
+    {
+      "id": "F7",
+      "severity": "medium",
+      "check": "发布状态与冷备",
+      "location": "plan/plan-20261206-01-组织修改.md:144",
+      "problem": "T05 写「--activate-only 完成停机同批冷备」，发布脚本仅在调用前工作区 running 且目标版本不同时才拍快照。",
+      "trigger": "正式工作区已停止，执行既有候选包的激活命令。",
+      "impact": "脚本可以成功切换 current，但继续保持停机，本次备份与 V19 迁移均未执行。",
+      "fix": "T05 切换前核对工作区状态和原版本。running 走既有脚本；stopped 先取得可校验的同批冷备，再按上线安排切换并启动。验收核对新实例、V19 记录和本批备份。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "Pub",
+        "RB"
+      ]
+    },
+    {
+      "id": "F8",
+      "severity": "medium",
+      "check": "保留 V19 的程序回切",
+      "location": "plan/plan-20261206-01-组织修改.md:153",
+      "problem": "回切描述为「仅在回切期间暂回到旧版 8 位改密校验与原角色列展示」，旧版外部人员建档仍写入空哈希。",
+      "trigger": "保留已迁移数据库，回切 v1.19.0 后 OA 或研发 Excel 导入创建了人员，再升回 v1.20.0。",
+      "impact": "已成功的 V19 不会再应用，回切期间新增人员仍未设密，无法按 V04 默认密码登录。",
+      "fix": "仅在回切窗口暂停会创建人员的 OA 同步与 Excel 导入，或记录期间新增人员，回升时定向补齐仍未设密的普通账号并抽验登录。",
+      "evidence_type": "Source Supported",
+      "evidence_ids": [
+        "P",
+        "User",
+        "Fly"
+      ]
+    }
+  ]
+}

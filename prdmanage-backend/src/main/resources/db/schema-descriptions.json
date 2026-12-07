@@ -44,7 +44,7 @@
       "module": "组织与系统",
       "description": "部门及组织层级",
       "columns": {
-        "parent_id": "上级部门 ID，根部门为空",
+        "parent_id": "上级部门 ID，一级部门为空",
         "dept_no": "部门编号",
         "name": "部门名称",
         "leader_id": "部门负责人的用户 ID",

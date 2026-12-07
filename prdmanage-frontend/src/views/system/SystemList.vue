@@ -39,7 +39,7 @@ function columnClass(key: string) {
   if (kind === 'users' && key === 'departmentName') return 'table-name user-department'
   if (key === 'hireDate' || key === 'departureDate') return 'table-date'
   if (nameColumns.has(key)) return 'table-name'
-  return ['description', 'jobTitle', 'directRoles', 'roles'].includes(key) ? 'table-summary' : undefined
+  return ['description', 'jobTitle', 'roles'].includes(key) ? 'table-summary' : undefined
 }
 const { state, query, reset, changeSize } = useListState(base, { q: '', status: '', departmentId: '', roleId: '' })
 const tree = ref<DepartmentNode[]>([])
@@ -283,8 +283,7 @@ async function fullDetails() {
                   <span v-if="!row.passwordSet" class="muted"> / 未设密</span>
                 </template>
                 <StatusLabel v-else-if="column.key === 'status'" :status="String(rawValue(row, column.key))" />
-                <RoleNames v-else-if="column.key === 'directRoles' && 'directRoles' in row" :direct="row.directRoles" :inherited="row.inheritedRoles" />
-                <RoleNames v-else-if="column.key === 'roles' && 'roles' in row" :direct="row.roles" />
+                <RoleNames v-else-if="column.key === 'roles' && 'roles' in row" :direct="row.roles" :dedupe-names="kind === 'users'" />
                 <span v-else :class="{ mono: ['deptNo', 'userNo', 'dictCode', 'itemCode'].includes(column.key) }">
                   {{ display(row, column.key) }}
                 </span>

@@ -39,7 +39,6 @@ public class OaIssueReferences {
 
     public record Choice(Kind kind, String name, Candidate candidate, boolean create, boolean pending, List<Model> models) {
         public Long id() { return candidate == null ? null : candidate.id(); }
-        boolean active() { return candidate != null && candidate.active(); }
     }
 
     public record Resolved(Long id, boolean pending) {}
@@ -178,10 +177,6 @@ public class OaIssueReferences {
         var locked = mapper.byIds(PERSON, ids, true);
         choices.forEach(choice -> verify(choice, locked));
         return new People(actor, cache);
-    }
-
-    boolean hasActivePeople(List<Long> ids) {
-        return mapper.byIds(PERSON, ids, true).stream().anyMatch(Candidate::active);
     }
 
     public class People {

@@ -1,5 +1,8 @@
 package com.prdmanage.module.database;
 
+import static com.prdmanage.module.system.role.RoleTypes.BUILTIN_ROLES;
+import static com.prdmanage.module.system.role.RoleTypes.RD_ENGINEER;
+import static com.prdmanage.module.system.role.RoleTypes.SYS_ADMIN;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -130,7 +133,10 @@ class DatabaseViewerIntegrationTest {
 
     @Test
     void roleSeedsMatchTheRuntimeCatalog() {
-        for (String role : List.of("SYS_ADMIN", "RD_ENGINEER", "COLLABORATOR")) {
+        assertThat(jdbc.queryForList("""
+                SELECT role_code FROM t_role WHERE role_source='BUILTIN' AND status='ACTIVE' ORDER BY sort_order,id
+                """, String.class)).containsExactlyElementsOf(BUILTIN_ROLES);
+        for (String role : BUILTIN_ROLES) {
             var actual = jdbc.queryForList("""
                     SELECT CONCAT(p.module_code, ':', p.permission_kind, ':', p.permission_code)
                     FROM t_role_permission p JOIN t_role r ON r.id=p.role_id WHERE r.role_code=?
@@ -140,8 +146,9 @@ class DatabaseViewerIntegrationTest {
                     JOIN t_role r ON r.id=s.role_id WHERE r.role_code=?
                     """, String.class, role);
             var modules = PermissionCatalog.modules().stream()
-                    .filter(module -> role.equals("SYS_ADMIN") || !module.code().equals("COCKPIT"))
-                    .filter(module -> !role.equals("COLLABORATOR") || !module.code().equals("PERFORMANCE"))
+                    .filter(module -> role.equals(SYS_ADMIN) || !module.code().equals("COCKPIT"))
+                    .filter(module -> role.equals(SYS_ADMIN) || role.equals(RD_ENGINEER)
+                            || !module.code().equals("PERFORMANCE"))
                     .toList();
             assertThat(actual).containsExactlyInAnyOrderElementsOf(modules.stream().flatMap(module -> Stream.concat(
                     Stream.of(module.code() + ":MENU:VISIBLE"),
@@ -149,10 +156,18 @@ class DatabaseViewerIntegrationTest {
             assertThat(scopes).containsExactlyInAnyOrderElementsOf(modules.stream()
                     .map(module -> module.code() + ":" + module.scopes().getFirst()).toList());
         }
-        assertThat(jdbc.queryForObject("""
-                SELECT COUNT(*) FROM t_department_role dr JOIN t_department d ON d.id=dr.department_id
-                JOIN t_role r ON r.id=dr.role_id WHERE d.dept_no='ROOT' AND r.role_code='COLLABORATOR'
-                """, Integer.class)).isOne();
+    }
+
+    @Test
+    void departmentSeedsAreActiveTopLevelDepartmentsWithCollaboratorAccess() {
+        assertThat(jdbc.queryForList("""
+                SELECT CONCAT(d.dept_no,'=',d.name) FROM t_department d
+                JOIN t_department_role dr ON dr.department_id=d.id JOIN t_role r ON r.id=dr.role_id
+                WHERE d.dept_no IN ('ROOT','OPS','SALES','PROCUREMENT','SUPPORT','FEIYUE')
+                    AND d.parent_id IS NULL AND d.status='ACTIVE' AND r.role_code='COLLABORATOR'
+                ORDER BY d.sort_order,d.id
+                """, String.class)).containsExactly("ROOT=研发部", "OPS=运维部", "SALES=销售部",
+                "PROCUREMENT=采购部", "SUPPORT=支撑部", "FEIYUE=飞阅公司");
     }
 
     @Test

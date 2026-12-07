@@ -110,8 +110,7 @@ class OaIssueMerge {
         var candidates = item.engineers().names().stream().map(name -> references.person(cache, name)).toList();
         var previous = source == null ? Mapping.EMPTY : source.mapping();
         boolean confirmed = previous.ownersConfirmed() || issue != null && issue.assignedBy() != null;
-        boolean allowed = !candidates.isEmpty() && !confirmed && current.equals(previous.ownerIds())
-                && (candidates.stream().anyMatch(Choice::active) || !references.hasActivePeople(current));
+        boolean allowed = !candidates.isEmpty() && !confirmed && current.equals(previous.ownerIds());
         return new OwnerInput(current, previous.ownerIds(), candidates, confirmed, allowed);
     }
 

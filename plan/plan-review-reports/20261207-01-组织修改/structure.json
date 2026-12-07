@@ -1,0 +1,29 @@
+{
+  "command": [
+    "python3",
+    "/Users/ewanwu/.codex/skills/ewan-plan-review/scripts/check_plan_structure.py",
+    "plan/plan-20261206-01-组织修改.md",
+    "--repo",
+    ".",
+    "--json"
+  ],
+  "cwd": "/Users/software/PRDManage",
+  "started_at": "2026-12-07T09:44:52.751464+08:00",
+  "finished_at": "2026-12-07T09:44:52.775948+08:00",
+  "returncode": 0,
+  "stdout": {
+    "plan": "/Users/software/PRDManage/plan/plan-20261206-01-组织修改.md",
+    "shape": "document",
+    "repo": "/Users/software/PRDManage",
+    "stats": {
+      "lines": 172,
+      "headings": 15,
+      "stages": 0,
+      "tasks": 5,
+      "acceptance_items": 5
+    },
+    "errors": [],
+    "warnings": []
+  },
+  "stderr": ""
+}

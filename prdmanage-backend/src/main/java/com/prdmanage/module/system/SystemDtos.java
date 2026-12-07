@@ -1,5 +1,6 @@
 package com.prdmanage.module.system;
 
+import com.prdmanage.module.auth.PasswordPolicy;
 import com.prdmanage.module.system.permission.PermissionService.MatrixRow;
 import com.prdmanage.module.system.role.RoleTypes.RoleOption;
 import jakarta.validation.constraints.Email;
@@ -48,7 +49,7 @@ public final class SystemDtos {
             @NotBlank @Size(max = 120) String displayName,
             @NotNull @Positive Long departmentId, @Size(max = 100) String jobTitle,
             @Size(max = 32) String phone, @Email @Size(max = 254) String email,
-            Boolean systemAdmin, @NotBlank @Size(min = 8, max = 72) String initialPassword,
+            Boolean systemAdmin, @Size(max = 72) String initialPassword,
             List<@NotNull @Positive Long> roleIds,
             @Size(max = 16) String employmentStatus, @Size(max = 10) String hireDate, @Size(max = 10) String departureDate) {
         @Override
@@ -60,7 +61,7 @@ public final class SystemDtos {
     public record User(long id, String userNo, String displayName, long departmentId, String departmentName,
                        String jobTitle, String phone, String email, String status, boolean systemAdmin,
                        boolean passwordSet, long version, LocalDateTime createTime, LocalDateTime updateTime,
-                       List<RoleOption> directRoles, List<RoleOption> inheritedRoles,
+                       List<RoleOption> directRoles, List<RoleOption> inheritedRoles, List<RoleOption> roles,
                        String employmentStatus, LocalDate hireDate, LocalDate departureDate) {
     }
 
@@ -84,7 +85,7 @@ public final class SystemDtos {
     }
 
     public record PasswordReset(@NotNull @PositiveOrZero Long version,
-                                @NotBlank @Size(min = 8, max = 72) String newPassword) {
+                                @NotBlank @Size(min = PasswordPolicy.MIN_LENGTH, max = 72) String newPassword) {
         @Override
         public String toString() {
             return "PasswordReset";

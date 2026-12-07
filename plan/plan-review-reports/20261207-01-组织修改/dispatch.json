@@ -1,0 +1,9 @@
+{
+  "dispatcher": "/root",
+  "agent": "/root/org_plan_review",
+  "tool": "collaboration.spawn_agent",
+  "role": "ewan-plan-reviewer",
+  "run_id": "prd-org-20261207-01-review",
+  "subject_plan": "plan/plan-20261206-01-组织修改.md",
+  "sha256": "17b654ce9769722f1ee0020e1a25dd1cad27c1d65f6813e18978f166fec854fd"
+}

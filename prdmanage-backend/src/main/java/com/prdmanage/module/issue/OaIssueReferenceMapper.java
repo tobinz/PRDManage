@@ -9,26 +9,22 @@ import org.springframework.stereotype.Repository;
 @Repository
 class OaIssueReferenceMapper {
     enum Kind {
-        PERSON("t_user", "user_no", "display_name", "status = 'ACTIVE'",
-                "status = 'ACTIVE' AND password_hash IS NOT NULL", "OA-U-", null),
-        PROJECT("t_integration_project", "project_no", "name", "archived_at IS NULL", "FALSE", "OA-P-", SequenceKey.OA_PROJECT),
-        HARDWARE("t_product", "product_no", "name", "status = 'ACTIVE'", "FALSE", "OA-H-", SequenceKey.OA_HARDWARE);
+        PERSON("t_user", "user_no", "display_name", "status = 'ACTIVE'", "OA-U-", null),
+        PROJECT("t_integration_project", "project_no", "name", "archived_at IS NULL", "OA-P-", SequenceKey.OA_PROJECT),
+        HARDWARE("t_product", "product_no", "name", "status = 'ACTIVE'", "OA-H-", SequenceKey.OA_HARDWARE);
 
         final String table;
         final String number;
         final String name;
         final String usable;
-        final String active;
         final String legacyPrefix;
         final SequenceKey sequence;
 
-        Kind(String table, String number, String name, String usable, String active, String legacyPrefix,
-             SequenceKey sequence) {
+        Kind(String table, String number, String name, String usable, String legacyPrefix, SequenceKey sequence) {
             this.table = table;
             this.number = number;
             this.name = name;
             this.usable = usable;
-            this.active = active;
             this.legacyPrefix = legacyPrefix;
             this.sequence = sequence;
         }
@@ -36,11 +32,11 @@ class OaIssueReferenceMapper {
         String select() {
             String aliases = this == PROJECT ? "oa_customer_names" : "NULL";
             return "SELECT id," + number + " AS number," + name + " AS name," + usable + " AS usable,"
-                    + active + " AS active," + aliases + " AS oa_customer_names FROM " + table;
+                    + aliases + " AS oa_customer_names FROM " + table;
         }
     }
 
-    record Candidate(long id, String number, String name, boolean usable, boolean active, String oaCustomerNames) {}
+    record Candidate(long id, String number, String name, boolean usable, String oaCustomerNames) {}
     record ProjectStamp(long rowCount, long maxId, BigDecimal versionSum) {}
     record Model(long id, long productId, String modelNo) {}
 

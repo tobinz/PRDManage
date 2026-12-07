@@ -156,9 +156,9 @@ public class UserMapper {
                    String jobTitle, String phone, String email, String status, boolean systemAdmin, boolean passwordSet,
                    long version, LocalDateTime createTime, LocalDateTime updateTime,
                    String employmentStatus, LocalDate hireDate, LocalDate departureDate) {
-        User view(List<RoleOption> direct, List<RoleOption> inherited) {
+        User view(List<RoleOption> direct, List<RoleOption> inherited, List<RoleOption> effective) {
             return new User(id, userNo, displayName, departmentId, departmentName, jobTitle, phone, email, status,
-                    systemAdmin, passwordSet, version, createTime, updateTime, direct, inherited,
+                    systemAdmin, passwordSet, version, createTime, updateTime, direct, inherited, effective,
                     employmentStatus, hireDate, departureDate);
         }
     }

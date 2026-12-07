@@ -69,8 +69,8 @@ function validatePassword() {
     fields.value.confirmation = '两次输入的新密码不一致'
     return false
   }
-  if (password.value.length < 8 || new TextEncoder().encode(password.value).length > 72) {
-    fields.value.newPassword = '密码至少 8 个字符，UTF-8 编码最长 72 字节'
+  if (password.value.length < 6 || new TextEncoder().encode(password.value).length > 72) {
+    fields.value.newPassword = '密码至少 6 个字符，UTF-8 编码最长 72 字节'
     return false
   }
   return true

@@ -18,8 +18,9 @@ function value(key: string) {
   <dl class="record-details">
     <template v-for="row in rows" :key="row.key">
       <dt>{{ row.label }}</dt>
-      <dd v-if="row.key === 'directRoles' && 'directRoles' in record"><RoleNames :direct="record.directRoles" :inherited="record.inheritedRoles" /></dd>
-      <dd v-else-if="row.key === 'roles' && 'roles' in record"><RoleNames :direct="record.roles" /></dd>
+      <dd v-if="row.key === 'roles' && 'roles' in record">
+        <RoleNames :direct="record.roles" :dedupe-names="kind === 'users'" />
+      </dd>
       <dd v-else>{{ value(row.key) }}</dd>
     </template>
   </dl>

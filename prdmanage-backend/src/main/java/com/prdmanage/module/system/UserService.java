@@ -1,5 +1,6 @@
 package com.prdmanage.module.system;
 
+import static com.prdmanage.module.auth.PasswordPolicy.DEFAULT_INITIAL_PASSWORD;
 import static com.prdmanage.module.system.role.RoleTypes.COLLABORATOR;
 import static com.prdmanage.module.system.role.RoleTypes.SYS_ADMIN;
 
@@ -83,7 +84,9 @@ public class UserService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public User create(UserCreate data, long actor, String number, UserEmployment employment) {
         requireEnabledDepartment(data.departmentId());
-        String hash = passwords.hash(data.initialPassword(), "initialPassword");
+        String initial = data.initialPassword();
+        String hash = passwords.hash(initial == null || initial.isBlank() ? DEFAULT_INITIAL_PASSWORD : initial,
+                "initialPassword");
         var create = new UserWrite(data.displayName(), data.departmentId(), data.jobTitle(),
                 data.phone(), data.email(), false, null, data.roleIds(), null, null, null);
         long id = mapper.insert(number == null ? nextLogin(data.displayName()) : number, create, employment, hash,
@@ -109,7 +112,8 @@ public class UserService {
     private long createExternalPerson(CurrentUser actor, String name, long department, String action) {
         requireEnabledDepartment(department);
         var input = new UserWrite(name, department, null, null, null, false, null, null, null, null, null);
-        long id = mapper.insert(nextLogin(name), input, UserEmployment.DEFAULT, null, clock.utcDateTime());
+        String hash = passwords.hash(DEFAULT_INITIAL_PASSWORD, "initialPassword");
+        long id = mapper.insert(nextLogin(name), input, UserEmployment.DEFAULT, hash, clock.utcDateTime());
         roles.setUserRoles(id, List.of(roles.id(COLLABORATOR)));
         audit.record(actor.id(), "USER", id, action);
         return id;
@@ -169,11 +173,14 @@ public class UserService {
     }
 
     private List<User> views(List<UserMapper.UserRow> rows) {
-        var direct = roles.assignedRoles(true, rows.stream().map(UserMapper.UserRow::id).toList(), false);
+        var userIds = rows.stream().map(UserMapper.UserRow::id).toList();
+        var direct = roles.assignedRoles(true, userIds, false);
         var inherited = roles.assignedRoles(false,
                 rows.stream().map(UserMapper.UserRow::departmentId).distinct().toList(), true);
+        var effective = roles.effectiveRoles(userIds);
         return rows.stream().map(row -> row.view(direct.getOrDefault(row.id(), List.of()),
-                inherited.getOrDefault(row.departmentId(), List.of()))).toList();
+                inherited.getOrDefault(row.departmentId(), List.of()),
+                effective.getOrDefault(row.id(), List.of()))).toList();
     }
 
     private String nextLogin(String name) {

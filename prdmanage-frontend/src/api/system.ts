@@ -64,7 +64,7 @@ export interface UserWrite {
   departureDate?: string | null
 }
 export interface UserCreate extends Omit<UserWrite, 'version'> {
-  initialPassword: string
+  initialPassword?: string
 }
 export interface User extends Versioned {
   userNo: string
@@ -82,6 +82,7 @@ export interface User extends Versioned {
   passwordSet: boolean
   directRoles: RoleOption[]
   inheritedRoles: RoleOption[]
+  roles: RoleOption[]
 }
 export interface UserAuthorization {
   version: EntityVersion

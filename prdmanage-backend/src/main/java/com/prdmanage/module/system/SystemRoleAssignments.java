@@ -115,6 +115,21 @@ class SystemRoleAssignments {
                 Collectors.mapping(AssignedRole::option, Collectors.toList())));
     }
 
+    Map<Long, List<RoleOption>> effectiveRoles(List<Long> userIds) {
+        if (userIds.isEmpty()) return Map.of();
+        var roles = jdbc.sql("""
+                SELECT u.id AS entity_id,r.id,r.role_code,r.name,r.role_source,r.status
+                FROM t_user u JOIN t_role r ON r.status='ACTIVE'
+                WHERE u.id IN (:ids)
+                  AND (EXISTS(SELECT 1 FROM t_user_role ur WHERE ur.role_id=r.id AND ur.user_id=u.id)
+                    OR EXISTS(SELECT 1 FROM t_department_role dr
+                        WHERE dr.role_id=r.id AND dr.department_id=u.department_id))
+                ORDER BY r.sort_order,r.id
+                """).param("ids", userIds).query(AssignedRole.class).list();
+        return roles.stream().collect(Collectors.groupingBy(AssignedRole::entityId,
+                Collectors.mapping(AssignedRole::option, Collectors.toList())));
+    }
+
     record AssignedRole(long entityId, long id, String roleCode, String name, String roleSource, String status) {
         RoleOption option() {
             return new RoleOption(id, roleCode, name, roleSource, status);
