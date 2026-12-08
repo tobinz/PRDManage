@@ -17,11 +17,12 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 class OaIssueSourceMapper {
-    static final int MAPPING_VERSION = 5;
+    static final int MAPPING_VERSION = 6;
+    static final int EXPECTED_DATE_MAPPING_VERSION = 5;
 
     record Mapping(Long proposedBy, LocalDate proposedOn, boolean proposerFallback, boolean dateFallback,
                    Long projectId, String solutionHtml, WorkOrderFields fields, List<Long> ownerIds,
-                   boolean ownersConfirmed, boolean productConfirmed, boolean historicalClosed) {
+                   boolean ownersConfirmed, boolean productConfirmed, boolean historicalClosed, String closeNote) {
         static final Mapping EMPTY = new Mapping(null, null, false, false, null, null, WorkOrderFields.EMPTY,
                 List.of(), false, false, false);
 
@@ -30,14 +31,27 @@ class OaIssueSourceMapper {
             if (ownerIds == null) ownerIds = List.of();
         }
 
+        Mapping(Long proposedBy, LocalDate proposedOn, boolean proposerFallback, boolean dateFallback,
+                Long projectId, String solutionHtml, WorkOrderFields fields, List<Long> ownerIds,
+                boolean ownersConfirmed, boolean productConfirmed, boolean historicalClosed) {
+            this(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml, fields,
+                    ownerIds, ownersConfirmed, productConfirmed, historicalClosed, null);
+        }
+
         Mapping withOwners(List<Long> ids, boolean confirmed) {
             return new Mapping(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml,
-                    fields, ids, confirmed, productConfirmed, historicalClosed);
+                    fields, ids, confirmed, productConfirmed, historicalClosed, closeNote);
         }
 
         Mapping withExpectedCompletionDate(LocalDate date) {
             return new Mapping(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml,
-                    fields.withExpectedCompletionDate(date), ownerIds, ownersConfirmed, productConfirmed, historicalClosed);
+                    fields.withExpectedCompletionDate(date), ownerIds, ownersConfirmed, productConfirmed, historicalClosed,
+                    closeNote);
+        }
+
+        Mapping withCloseNote(String note) {
+            return new Mapping(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml,
+                    fields, ownerIds, ownersConfirmed, productConfirmed, historicalClosed, note);
         }
     }
     record LegacyDefaults(Long proposedBy, LocalDate proposedOn) {}
@@ -100,6 +114,11 @@ class OaIssueSourceMapper {
     Optional<JsonNode> laggingRawRows(String danh) {
         return jdbc.sql("SELECT raw_rows FROM t_issue_oa_source WHERE danh=? AND mapping_version<?")
                 .params(danh, MAPPING_VERSION).query(String.class).optional().map(this::rows);
+    }
+
+    JsonNode rawRows(long issueId) {
+        return rows(jdbc.sql("SELECT raw_rows FROM t_issue_oa_source WHERE issue_id=?")
+                .param(issueId).query(String.class).single());
     }
 
     Long customer(String normalized) {
@@ -194,7 +213,7 @@ class OaIssueSourceMapper {
                 .params(hash, id).update();
     }
 
-    boolean flagExpectedDateConflict(long issueId, String hash) {
+    boolean flagSourceConflict(long issueId, String hash) {
         return jdbc.sql("""
                 UPDATE t_issue_oa_source SET pending_conflict=TRUE
                  WHERE issue_id=:id AND NOT pending_conflict AND (reviewed_hash IS NULL OR reviewed_hash<>:hash)

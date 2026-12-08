@@ -3,6 +3,8 @@ package com.prdmanage.module.issue;
 import static com.prdmanage.module.issue.IssueTypes.*;
 import static com.prdmanage.module.issue.OaIssueSourceMapper.*;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.module.issue.IssueHtml.Sanitized;
@@ -15,14 +17,17 @@ import com.prdmanage.module.issue.OaIssueReferences.Reservations;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
 import org.springframework.stereotype.Component;
 
 @Component
 class OaIssueMerge {
     private static final String MISSING_PROBLEM = "<p>OA 原问题描述为空，待补录。</p>";
+    private static final Set<String> LIFECYCLE_FIELDS = Set.of("GUIDRQ", "LIUCZT", "SHIJWCRQ");
     private final OaIssueReferences references;
     private final OaIssueSourceMapper sources;
     private final IssueHtml html;
@@ -41,6 +46,24 @@ class OaIssueMerge {
 
     static boolean editable(Status status) {
         return status == Status.UNASSIGNED || status == Status.IN_PROGRESS;
+    }
+
+    static boolean frozenFieldsDiffer(Item item, JsonNode before) {
+        return !(before instanceof ArrayNode rows) || !sourceValues(rows, LIFECYCLE_FIELDS)
+                .equals(sourceValues(item.rows(), LIFECYCLE_FIELDS));
+    }
+
+    private static Set<List<JsonNode>> sourceValues(ArrayNode rows, Set<String> ignoredFields) {
+        var fields = OaIssueBatch.FIELDS.stream().filter(field -> !ignoredFields.contains(field)).toList();
+        var values = new HashSet<List<JsonNode>>();
+        for (var row : rows) values.add(fields.stream().map(row::path).toList());
+        return values;
+    }
+
+    private static boolean conflictingRows(Item item) {
+        if (item.rows().size() < 2) return false;
+        return item.date("GUIDRQ").value() == null ? item.differentRows()
+                : sourceValues(item.rows(), Set.of("LIUCZT")).size() > 1;
     }
 
     static boolean canUseCustomer(Stored issue, Source source) {
@@ -184,14 +207,18 @@ class OaIssueMerge {
             hardware = new Field<>(creating ? null : issue.productId(), applied.product().productId());
             proposer = new Field<>(creating ? actor.id() : issue.proposedBy(), previous.proposedBy());
             proposedOn = new Field<>(creating ? clock.businessDate() : issue.proposedOn(), previous.proposedOn());
-            conflict = numberConflict || project.conflict() || item.differentRows();
+            conflict = numberConflict || project.conflict() || conflictingRows(item);
         }
 
-        Change apply(Cache cache, List<Long> currentOwners, String customerNo, Reservations reservations) {
+        LocalDate fallbackProposedOn() {
+            return proposedOn.value;
+        }
+
+        Change apply(Cache cache, List<Long> currentOwners, String customerNo, Reservations reservations, boolean syncOwners) {
             content();
             updateCustomer(customerNo);
             hardware(cache, reservations);
-            people(cache, currentOwners);
+            people(cache, currentOwners, syncOwners);
             return finish();
         }
 
@@ -247,8 +274,13 @@ class OaIssueMerge {
                     || !input.present() && !creating && source.flags().product() && !effective;
         }
 
-        private void people(Cache cache, List<Long> currentOwners) {
+        private void people(Cache cache, List<Long> currentOwners, boolean syncOwners) {
             var applicant = references.person(cache, item.name("SHENQR"));
+            if (!syncOwners) {
+                updateApplicant(applicant, references.people(actor, cache, List.of(applicant)));
+                owners = new OwnerEdit(currentOwners, currentOwners, previous.ownerIds(), previous.ownersConfirmed(), false);
+                return;
+            }
             var input = ownerInput(cache, item, issue, source, currentOwners);
             var candidates = new ArrayList<>(input.candidates());
             candidates.add(applicant);
@@ -295,7 +327,7 @@ class OaIssueMerge {
                     new Product(hardware.applied, priorProduct.deviceModelId(), priorProduct.softwareProductId()));
             var mapping = new Mapping(proposer.applied, proposedOn.applied, proposerFallback, dateFallback, project.applied(),
                     solution.applied, workOrder.applied(), owners.applied(), owners.confirmed(), previous.productConfirmed(),
-                    previous.historicalClosed());
+                    previous.historicalClosed(), previous.closeNote());
             boolean customerPending = (creating || !source.customerConfirmed())
                     && (customer.value == null || project.pending());
             var flags = new Flags(customerPending, pendingProduct, creating || !source.typeConfirmed(), conflict);

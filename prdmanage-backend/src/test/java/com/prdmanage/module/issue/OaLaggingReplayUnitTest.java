@@ -93,7 +93,7 @@ class OaLaggingReplayUnitTest {
         var issue = mock(Stored.class);
         when(issue.id()).thenReturn(4L);
         when(issue.issueNo()).thenReturn("OLD-1");
-        when(issue.status()).thenReturn(IssueTypes.Status.IN_PROGRESS);
+        when(issue.status()).thenReturn(IssueTypes.Status.CLOSED);
         when(mapper.read(eq(4L), anyBoolean())).thenReturn(Optional.of(issue));
         when(sources.find(eq("OLD-1"), anyBoolean())).thenReturn(Optional.of(source));
         when(sources.laggingRawRows("OLD-1")).thenReturn(Optional.of(rows), Optional.empty());

@@ -1,0 +1,15 @@
+{
+  "files": [
+    {
+      "path": "plan/plan-20261208-01-OA工单日期同步.md",
+      "state": "present",
+      "sha256": "2867fc991cac7a23a642df2d34d610a29df543170c37e4516579a11e68ab85bf"
+    },
+    {
+      "path": "prompt/prompt-20261208-01-OA工单日期同步.md",
+      "state": "present",
+      "sha256": "89d6914405767636435ef7c19e188bc0d0f57ef8fc469cc9fc0acf1951050abd"
+    }
+  ],
+  "git": null
+}

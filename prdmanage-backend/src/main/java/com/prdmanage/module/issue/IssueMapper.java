@@ -193,11 +193,12 @@ class IssueMapper {
                     module_item_id,rd_project_id,integration_project_id,product_id,device_model_id,software_product_id,
                     customer_id,proposed_by,proposed_on,problem_html,reproduction_steps,description,solution_html,
                     custom_integration_type,oa_task_type,code_or_structure_change,operations_self_handling,required_completion_date,
-                    expected_completion_date,actual_completion_date,resolved_on,create_time,update_time)
+                    expected_completion_date,actual_completion_date,resolved_on,closed_on,create_time,update_time)
                 VALUES(:number,:title,:type,:status,:priority,:importance,:urgency,:module,:project,
                     :integration,:product,:model,:software,:customer,:proposer,
                     :proposedOn,:problem,:steps,:description,:solution,
-                    :customType,:taskType,:codeChange,:selfHandling,:requiredDate,:expectedDate,:actualDate,:resolvedOn,:now,:now)
+                    :customType,:taskType,:codeChange,:selfHandling,:requiredDate,:expectedDate,:actualDate,:resolvedOn,
+                    :closedOn,:now,:now)
                 """), values, identity).param("customer", customer).param("now", now);
         oaLifecycle(sql, lifecycle).update(key, "id");
         return key.getKey().longValue();
@@ -231,14 +232,14 @@ class IssueMapper {
     void update(Stored before, Values values, OaIdentity identity, Long customer,
                 OaIssueLifecycle lifecycle, LocalDateTime now) {
         var sql = fields(jdbc.sql(UPDATE_FIELDS + """
-                status=:status,actual_completion_date=:actualDate,resolved_on=:resolvedOn,
+                status=:status,actual_completion_date=:actualDate,resolved_on=:resolvedOn,closed_on=:closedOn,
                 """ + UPDATE_VERSION), values, identity).param("customer", customer);
         updateVersion(oaLifecycle(sql, lifecycle), before, now);
     }
 
     private static JdbcClient.StatementSpec oaLifecycle(JdbcClient.StatementSpec sql, OaIssueLifecycle lifecycle) {
         return sql.param("status", lifecycle.status().name()).param("actualDate", lifecycle.actualCompletionDate())
-                .param("resolvedOn", lifecycle.resolvedOn());
+                .param("resolvedOn", lifecycle.resolvedOn()).param("closedOn", lifecycle.closedOn());
     }
 
     private static void updateVersion(JdbcClient.StatementSpec sql, Stored before, LocalDateTime now) {
@@ -249,13 +250,13 @@ class IssueMapper {
     }
 
     void updateFrozen(Stored before, String number, LocalDate expectedCompletionDate,
-                      OaIssueLifecycle lifecycle, LocalDateTime now) {
+                      OaIssueLifecycle lifecycle, String description, LocalDateTime now) {
         boolean changedDate = !Objects.equals(before.expectedCompletionDate(), expectedCompletionDate);
         String expectedField = changedDate ? "expected_completion_date=:expectedDate," : "";
         var sql = jdbc.sql("""
                 UPDATE t_issue SET issue_no=:number,status=:status,actual_completion_date=:actualDate,
-                    resolved_on=:resolvedOn,
-                """ + expectedField + UPDATE_VERSION).param("number", number);
+                    resolved_on=:resolvedOn,closed_on=:closedOn,description=:description,
+                """ + expectedField + UPDATE_VERSION).param("number", number).param("description", description);
         if (changedDate) sql.param("expectedDate", expectedCompletionDate);
         updateVersion(oaLifecycle(sql, lifecycle), before, now);
     }

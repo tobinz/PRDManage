@@ -350,12 +350,14 @@ class OaSyncRunIntegrationTest {
         String run = start();
         awaitStatus(run, "SUCCEEDED");
         assertCounts(run, 5, 0, 0, 0);
-        var closed = assertLifecycle("CLOSE", "CLOSED", "2026-11-24");
+        var closed = assertLifecycle("CLOSE", "CLOSED", "2026-11-22");
         assertThat(closed.path("participants").size()).isEqualTo(2);
         closed.path("participants").forEach(person -> assertThat(person.path("role").asText()).isEqualTo("OWNER"));
-        assertThat(closed.path("closedOn").isNull()).isTrue();
+        assertThat(closed.path("closedOn").asText()).isEqualTo("2026-11-24");
         assertThat(closed.path("resolvedOn").asText()).isEqualTo("2026-11-22");
-        assertLifecycleAudit(sourceIssue("CLOSE"), run, null, "CLOSED", null, "2026-11-24");
+        assertCloseNote("CLOSE", closed, null, "OA同步关闭日期说明：取自OA归档日期（2026-11-24）");
+        var audit = assertLifecycleAudit(sourceIssue("CLOSE"), run, null, "CLOSED", null, "2026-11-22");
+        assertThat(audit.path("closedOnAfter").asText()).isEqualTo("2026-11-24");
         for (String suffix : List.of("BAD", "DIFF", "EMPTY")) assertLifecycle(suffix, "UNASSIGNED", null);
         for (String suffix : List.of("BAD", "DIFF", "AMB")) assertPendingConflict(sourceIssue(suffix), "1");
         assertThat(assertLifecycle("AMB", "IN_PROGRESS", null).path("participants").isEmpty()).isTrue();
@@ -390,6 +392,7 @@ class OaSyncRunIntegrationTest {
         assertCounts(replay, 0, 2, 0, 0);
         var reopened = assertLifecycle("V2C", "IN_PROGRESS", null);
         assertThat(reopened.path("closedOn").asText()).isEqualTo("2026-11-25");
+        assertCloseNote("V2C", reopened, null, null);
         assertThat(reopened.path("participants").size()).isOne();
         String replacement = reopened.path("participants").get(0).path("userId").asText();
         assertThat(replacement).isNotEqualTo(owner);
@@ -397,7 +400,8 @@ class OaSyncRunIntegrationTest {
         assertThat(assertLifecycle("V2R", "IN_PROGRESS", null).path("resolvedOn").isNull()).isTrue();
         assertThat(Long.parseLong(issueVersion(closedId))).isEqualTo(Long.parseLong(version) + 1);
         assertThat(Long.parseLong(issueVersion(resolvedId))).isEqualTo(Long.parseLong(resolvedVersion) + 1);
-        assertLifecycleAudit(closedId, replay, "CLOSED", "IN_PROGRESS", "2026-11-24", null);
+        var audit = assertLifecycleAudit(closedId, replay, "CLOSED", "IN_PROGRESS", "2026-11-30", null);
+        assertThat(audit.path("closedOnAfter").asText()).isEqualTo("2026-11-25");
         assertLifecycleAudit(resolvedId, replay, "RESOLVED", "IN_PROGRESS", null, null);
         var reviewed = List.of(issueVersion(closedId), issueVersion(resolvedId));
         String repeat = start();
@@ -424,7 +428,7 @@ class OaSyncRunIntegrationTest {
         assertCounts(upgrade, 0, 2, 0, 0);
         String editableId = ids.get(0), terminalId = ids.get(1);
         assertThat(assertLifecycle("V3E", "IN_PROGRESS", null).path("expectedCompletionDate").asText()).isEqualTo("2026-12-05");
-        assertThat(assertLifecycle("V3C", "CLOSED", "2026-11-25").path("expectedCompletionDate").asText()).isEqualTo("2026-12-05");
+        assertThat(assertLifecycle("V3C", "CLOSED", OA_EXPECTED).path("expectedCompletionDate").asText()).isEqualTo(OA_EXPECTED);
         for (String id : ids) {
             assertPendingConflict(id, "0");
             assertThat(value("SELECT mapping_values->>'$.fields.expectedCompletionDate' FROM t_issue_oa_source WHERE issue_id=" + id))
@@ -443,8 +447,11 @@ class OaSyncRunIntegrationTest {
         assertCounts(changed, 0, 2, 0, 0);
         assertPendingConflict(editableId, "1");
         assertThat(value("SELECT expected_completion_date FROM t_issue WHERE id=" + editableId)).isEqualTo("2026-12-07");
-        assertThat(value("SELECT expected_completion_date FROM t_issue WHERE id=" + terminalId)).isEqualTo("2026-12-05");
-        assertThat(List.of(issueVersion(editableId), issueVersion(terminalId))).containsExactly(manualVersion, versions.get(1));
+        var changedTerminal = assertLifecycle("V3C", "CLOSED", "2026-12-09");
+        assertThat(changedTerminal.path("expectedCompletionDate").asText()).isEqualTo(OA_EXPECTED);
+        assertThat(changedTerminal.path("closedOn").asText()).isEqualTo("2026-11-25");
+        assertThat(issueVersion(editableId)).isEqualTo(manualVersion);
+        assertThat(Long.parseLong(issueVersion(terminalId))).isEqualTo(Long.parseLong(versions.get(1)) + 1);
         System.out.printf("V02 expected date v3 upgrade=%s repeat=%s manual-and-frozen=%s%n", upgrade, repeat, changed);
     }
 
@@ -484,9 +491,11 @@ class OaSyncRunIntegrationTest {
         assertExpectedDate("AUTO", OA_EXPECTED);
         assertExpectedDate("MANUAL", MANUAL_EXPECTED);
         assertPendingConflict(manualId, "1");
-        assertThat(assertLifecycle("TERMINAL", "CLOSED", "2026-11-25").path("expectedCompletionDate").isNull()).isTrue();
-        assertThat(assertLifecycle("REOPEN", "IN_PROGRESS", null).path("expectedCompletionDate").asText())
-                .isEqualTo(OA_EXPECTED);
+        assertThat(assertLifecycle("TERMINAL", "CLOSED", OA_EXPECTED).path("expectedCompletionDate").isNull()).isTrue();
+        var reopened = assertLifecycle("REOPEN", "IN_PROGRESS", null);
+        assertThat(reopened.path("expectedCompletionDate").asText()).isEqualTo(OA_EXPECTED);
+        assertThat(reopened.path("closedOn").asText()).isEqualTo("2026-11-25");
+        assertCloseNote("REOPEN", reopened, null, null);
         System.out.printf("V03 OA empty engineer initial=%s repeat=%s assigned=%s%n", initial, repeat, changed);
     }
 
@@ -505,9 +514,10 @@ class OaSyncRunIntegrationTest {
         editLifecycle("CLOSED", "CLOSED");
         String closedState = lifecycleState(closedId);
         downgradeExpected("UNASSIGNED", 3, "2026-11-30", "2026-11-30");
-        for (String suffix : List.of("ASSIGNED", "ARCHIVED", "ENGINEER", "CLOSED")) {
+        for (String suffix : List.of("ASSIGNED", "ARCHIVED", "ENGINEER")) {
             downgradeExpected(suffix, 4, OA_EXPECTED, OA_EXPECTED);
         }
+        downgradeExpected("CLOSED", 5, OA_EXPECTED, OA_EXPECTED);
         downgradeExpected("MANUAL", 4, OA_EXPECTED, MANUAL_EXPECTED);
         downgradeExpected("CLEARED", 4, OA_EXPECTED, null);
         var live = expectedRow("LIVE", true);
@@ -545,6 +555,7 @@ class OaSyncRunIntegrationTest {
         var preserved = new HashMap<String, String>();
         for (String status : statuses) {
             editLifecycle(status, status);
+            setManualDescription(sourceIssue(status), "保留人工说明 " + status);
             preserved.put(status, lifecycleState(sourceIssue(status)));
             downgradeExpected(status, 3, OA_EXPECTED, OA_EXPECTED);
         }
@@ -582,15 +593,123 @@ class OaSyncRunIntegrationTest {
         String replay = start();
         awaitStatus(replay, "SUCCEEDED");
         assertCounts(replay, 0, 2, 0, 0);
-        var detail = assertLifecycle("RES", "RESOLVED", null);
+        var detail = assertLifecycle("RES", "RESOLVED", "2026-11-24");
         assertThat(detail.path("resolvedOn").asText()).isEqualTo("2026-11-24");
         assertThat(detail.path("expectedCompletionDate").asText()).isEqualTo("2026-11-30");
         assertThat(detail.path("participants").size()).isEqualTo(2);
         assertThat(detail.path("resolvedBy").isNull()).isTrue();
         assertPendingConflict(resolvedId, "0");
-        assertThat(assertLifecycle("ARC", "CLOSED", "2026-11-26").path("resolvedOn").isNull()).isTrue();
+        var stillArchived = assertLifecycle("ARC", "CLOSED", "2026-11-30");
+        assertThat(stillArchived.path("resolvedOn").isNull()).isTrue();
+        assertThat(stillArchived.path("closedOn").asText()).isEqualTo("2026-11-26");
+        assertCloseNote("ARC", stillArchived, null, "OA同步关闭日期说明：取自OA归档日期（2026-11-26）");
         assertPendingConflict(archivedId, "1");
         System.out.printf("V02 OA resolved and invalid archive replay=%s%n", replay);
+    }
+
+    @Test
+    void syncsActualCompletionAndArchiveDatesInV6() throws Exception {
+        Files.createFile(work.resolve("release"));
+        var resolved = dateRow("V6ACT", Map.of("LIUCZT", "未归档", "GUIDRQ", "", "SHIJWCRQ", "2026-12-04",
+                "YUJWCRQ", "2026-12-03", "YUJJCRQ", "2026-12-02"));
+        rows = List.of(resolved);
+        awaitStatus(start(), "SUCCEEDED");
+        var detail = assertLifecycle("V6ACT", "RESOLVED", "2026-12-04");
+        assertThat(detail.path("resolvedOn").asText()).isEqualTo("2026-12-04");
+        assertThat(detail.path("closedOn").isNull()).isTrue();
+        assertCloseNote("V6ACT", detail, null, null);
+
+        resolved.put("GUIDRQ", "2026-12-06");
+        var dated = dateRow("V6ARC", Map.of("LIUCZT", "未归档", "GUIDRQ", "2026-12-06", "YUJWCRQ", "2026-12-03"));
+        var anotherArchiveStatus = new HashMap<>(dated);
+        anotherArchiveStatus.put("LIUCZT", "已归档");
+        rows = List.of(resolved, dated, anotherArchiveStatus);
+        String archived = start();
+        awaitStatus(archived, "SUCCEEDED");
+        assertCounts(archived, 1, 1, 0, 0);
+        String note = "OA同步关闭日期说明：取自OA归档日期（2026-12-06）";
+        assertArchivedDates("V6ACT", "2026-12-04", "2026-12-06", note);
+        assertArchivedDates("V6ARC", "2026-12-03", "2026-12-06", note);
+        System.out.printf("V01 v6 OA completion and archive run=%s%n", archived);
+    }
+
+    @Test
+    void fallsBackToTheFirstLegalCompletionOrApplicationDate() throws Exception {
+        Files.createFile(work.resolve("release"));
+        var actual = dateRow("V6F1", Map.of("SHIJWCRQ", "2026-12-04", "YUJWCRQ", "2026-12-03"));
+        var expected = dateRow("V6F2", Map.of("YUJWCRQ", "2026-12-03", "YUJJCRQ", "2026-12-02"));
+        var required = dateRow("V6F3", Map.of("YUJJCRQ", "2026-12-02"));
+        var proposed = dateRow("V6F4", Map.of("SHENQRQ", "2026-12-01", "WENTCLGCS", tag + "工程师"));
+        rows = List.of(actual, expected, required, proposed);
+        String run = start();
+        awaitStatus(run, "SUCCEEDED");
+        assertCounts(run, 4, 0, 0, 0);
+        String prefix = "OA同步关闭日期说明：OA无归档日期，取自OA";
+        assertArchivedDates("V6F1", "2026-12-04", "2026-12-04", prefix + "实际完成日期（2026-12-04）");
+        assertArchivedDates("V6F2", "2026-12-03", "2026-12-03", prefix + "预计完成日期（2026-12-03）");
+        assertArchivedDates("V6F3", "2026-12-02", "2026-12-02", prefix + "要求完成日期（2026-12-02）");
+        assertArchivedDates("V6F4", null, "2026-12-01", prefix + "申请日期（2026-12-01）");
+        System.out.printf("V02/V03 v6 archive fallbacks run=%s%n", run);
+    }
+
+    @Test
+    void preservesManualCloseNoteDuringV5ReplayAndRemovesOnlySystemNoteOnReopen() throws Exception {
+        Files.createFile(work.resolve("release"));
+        var input = dateRow("V6NOTE", Map.of("GUIDRQ", "2026-12-06", "YUJWCRQ", "2026-12-03"));
+        rows = List.of(input);
+        awaitStatus(start(), "SUCCEEDED");
+        String issue = sourceIssue("V6NOTE");
+        String manual = "OA同步关闭日期说明：已电话核实";
+        String system = "OA同步关闭日期说明：取自OA归档日期（2026-12-06）";
+        setManualDescription(issue, manual);
+        execute("UPDATE t_issue SET actual_completion_date='2026-12-06',closed_on=NULL WHERE id=" + issue);
+        execute("UPDATE t_issue_oa_source SET mapping_version=5,synced_at='" + OLD_SYNC_TIME
+                + "',mapping_values=JSON_REMOVE(mapping_values,'$.closeNote') WHERE issue_id=" + issue);
+
+        rows = List.of();
+        String replay = start();
+        var finished = awaitStatus(replay, "SUCCEEDED");
+        assertThat(finished.path("rawRowCount").asInt()).isZero();
+        assertCounts(replay, 0, 1, 0, 0);
+        assertThat(value("SELECT synced_at FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo(OLD_SYNC_TIME);
+        assertPreservedNotes(manual, system);
+
+        input.remove("GUIDRQ");
+        input.put("LIUCZT", "未归档");
+        rows = List.of(input);
+        awaitStatus(start(), "SUCCEEDED");
+        assertPreservedNotes(manual, system);
+
+        input.put("WENTCLGCS", tag + "重开工程师");
+        String reopen = start();
+        awaitStatus(reopen, "SUCCEEDED");
+        var reopened = assertLifecycle("V6NOTE", "IN_PROGRESS", null);
+        assertThat(reopened.path("closedOn").asText()).isEqualTo("2026-12-06");
+        assertCloseNote("V6NOTE", reopened, manual, null);
+        System.out.printf("V03/V04 v5 replay=%s precise close-note removal=%s%n", replay, reopen);
+    }
+
+    private Map<String, String> dateRow(String suffix, Map<String, String> dates) {
+        var input = new HashMap<>(row(suffix, "OA 日期验收 " + suffix, "客户" + suffix));
+        input.put("LIUCZT", "已归档");
+        input.put("SHENQR", tag + "申请人" + suffix);
+        input.put("SHENQRQ", "2026-12-01");
+        input.putAll(dates);
+        return input;
+    }
+
+    private void assertArchivedDates(String suffix, String actual, String closed, String closeNote) throws Exception {
+        var detail = assertLifecycle(suffix, "CLOSED", actual);
+        assertThat(detail.path("closedOn").asText()).isEqualTo(closed);
+        assertCloseNote(suffix, detail, null, closeNote);
+        assertPendingConflict(sourceIssue(suffix), "0");
+    }
+
+    private void assertPreservedNotes(String manual, String system) throws Exception {
+        var detail = assertLifecycle("V6NOTE", "CLOSED", "2026-12-03");
+        assertThat(detail.path("closedOn").asText()).isEqualTo("2026-12-06");
+        assertCloseNote("V6NOTE", detail, manual, system);
+        assertPendingConflict(sourceIssue("V6NOTE"), "0");
     }
 
     @Test
@@ -1115,12 +1234,12 @@ class OaSyncRunIntegrationTest {
                 .isEqualTo("1");
         assertThat(archivalFlag(id)).isEqualTo("true");
 
-        var contradictory = new HashMap<>(first);
-        contradictory.put("XIANGXMS", "变更后的 OA 内容");
-        contradictory.put("LIUCZT", "未归档");
-        contradictory.put("GUIDRQ", "2025-09-24");
-        contradictory.put("SHIJWCRQ", "2025-09-23");
-        rows = List.of(contradictory);
+        var invalidArchive = new HashMap<>(first);
+        invalidArchive.put("XIANGXMS", "变更后的 OA 内容");
+        invalidArchive.put("LIUCZT", "未归档");
+        invalidArchive.put("GUIDRQ", "2025-02-30");
+        invalidArchive.put("SHIJWCRQ", "2025-09-23");
+        rows = List.of(invalidArchive);
         awaitStatus(start(), "SUCCEEDED");
         var stillClosed = readHistoricalState(id, "CLOSED", manualDate);
         assertThat(stillClosed.path("description").asText()).isEqualTo(description);
@@ -1159,7 +1278,8 @@ class OaSyncRunIntegrationTest {
         pending.put("SHIJWCRQ", "2025-09-23");
         rows = List.of(pending);
         awaitStatus(start(), "SUCCEEDED");
-        assertThat(readHistoricalState(id, "RESOLVED", null).path("resolvedOn").asText()).isEqualTo("2025-09-23");
+        var resolved = readHistoricalState(id, "RESOLVED", "2025-09-23");
+        assertThat(resolved.path("resolvedOn").asText()).isEqualTo("2025-09-23");
     }
 
     private JsonNode readHistoricalState(String id, String status, String date) throws Exception {
@@ -1303,8 +1423,16 @@ class OaSyncRunIntegrationTest {
     }
 
     private String lifecycleState(String issue) throws Exception {
-        return value("SELECT CAST(JSON_ARRAY(status,actual_completion_date,resolved_by,resolved_on,closed_by,closed_on)"
+        return value("SELECT CAST(JSON_ARRAY(status,actual_completion_date,resolved_by,resolved_on,closed_by,closed_on,description)"
                 + " AS CHAR) FROM t_issue WHERE id=" + issue);
+    }
+
+    private void setManualDescription(String issue, String description) throws Exception {
+        try (var update = db.prepareStatement("UPDATE t_issue SET description=? WHERE id=?")) {
+            update.setString(1, description);
+            update.setLong(2, Long.parseLong(issue));
+            assertThat(update.executeUpdate()).isOne();
+        }
     }
 
     private void downgradeExpected(String suffix, int mappingVersion, String baseline, String current) throws Exception {
@@ -1352,7 +1480,7 @@ class OaSyncRunIntegrationTest {
         String issue = sourceIssue(suffix);
         assertExpectedDate(suffix, expected);
         assertPendingConflict(issue, conflict);
-        assertThat(value("SELECT mapping_version FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo("5");
+        assertThat(value("SELECT mapping_version FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo("6");
         assertThat(value("SELECT synced_at FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo(OLD_SYNC_TIME);
         String expression = baseline == null ? "JSON_TYPE(JSON_EXTRACT(mapping_values, '$.fields.expectedCompletionDate'))"
                 : "mapping_values->>'$.fields.expectedCompletionDate'";
@@ -1406,8 +1534,15 @@ class OaSyncRunIntegrationTest {
         assertThat(detail.path("status").asText()).isEqualTo(status);
         assertThat(detail.path("actualCompletionDate").asText(null)).isEqualTo(date);
         assertThat(detail.path("transitions").isEmpty()).isTrue();
-        assertThat(value("SELECT mapping_version FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo("5");
+        assertThat(value("SELECT mapping_version FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo("6");
         return detail;
+    }
+
+    private void assertCloseNote(String suffix, JsonNode detail, String manual, String system) throws Exception {
+        String expectedDescription = manual == null ? system : system == null ? manual : manual + "\n" + system;
+        assertThat(detail.path("description").asText(null)).isEqualTo(expectedDescription);
+        assertThat(value("SELECT NULLIF(mapping_values->>'$.closeNote','null') FROM t_issue_oa_source WHERE issue_id="
+                + sourceIssue(suffix))).isEqualTo(system);
     }
 
     private void assertPendingConflict(String issue, String expected) throws Exception {
@@ -1428,7 +1563,7 @@ class OaSyncRunIntegrationTest {
                 + "' AND change_summary->>'$.runId'='" + run + "'");
     }
 
-    private void assertLifecycleAudit(String issue, String run, String before, String after,
+    private JsonNode assertLifecycleAudit(String issue, String run, String before, String after,
                                       String dateBefore, String dateAfter) throws Exception {
         String audit = value("SELECT change_summary FROM t_operation_log WHERE target_type='ISSUE' AND target_id="
                 + issue + " AND change_summary->>'$.runId'='" + run + "'");
@@ -1438,6 +1573,7 @@ class OaSyncRunIntegrationTest {
         assertThat(summary.path("statusAfter").asText()).isEqualTo(after);
         assertThat(summary.path("actualCompletionDateBefore").asText(null)).isEqualTo(dateBefore);
         assertThat(summary.path("actualCompletionDateAfter").asText(null)).isEqualTo(dateAfter);
+        return summary;
     }
 
     private void simulateV5(String issue, String suffix, String status) throws Exception {

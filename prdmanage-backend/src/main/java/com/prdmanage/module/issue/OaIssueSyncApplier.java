@@ -136,7 +136,7 @@ class OaIssueSyncApplier {
     }
 
     private Reserved reserve(BatchItem batch, Seen seen) {
-        if (skipReplay(batch, seen) || unchanged(batch, seen) || upgradesExpectedOnly(batch, seen) || frozen(seen)) {
+        if (skipReplay(batch, seen) || unchanged(batch, seen) || frozen(seen)) {
             return Reserved.EMPTY;
         }
         var archives = merge.reserveArchives(batch.cache(), batch.item(), seen.issue(), seen.source(), batch.token());
@@ -155,11 +155,6 @@ class OaIssueSyncApplier {
             repeat(batch, seen);
             return;
         }
-        if (upgradesExpectedOnly(batch, seen)) {
-            verify(batch.item(), seen);
-            upgradeExpectedDate(batch, seen);
-            return;
-        }
         String current = seen.issue() == null ? null : seen.issue().issueNo();
         String number = number(batch.item(), seen.issue(), current);
         boolean numberConflict = !batch.item().danh().equals(number);
@@ -172,9 +167,10 @@ class OaIssueSyncApplier {
         var project = merge.project(batch.actor(), batch.cache(), batch.item(), seen.issue(), seen.source(),
                 reserved.archives());
         verify(batch.item(), seen);
-        var lifecycle = lifecycle(batch, seen);
         var draft = merge.draft(batch.actor(), batch.item(), seen.issue(), seen.source(), project, number, numberConflict);
-        var change = draft.apply(batch.cache(), currentOwners(seen), reserved.customerNo(), reserved.archives());
+        var lifecycle = lifecycle(batch, seen, draft.fallbackProposedOn());
+        var change = draft.apply(batch.cache(), currentOwners(seen), reserved.customerNo(), reserved.archives(),
+                lifecycle.syncOwners());
         batch.token().check();
         if (seen.issue() == null) create(batch, change, lifecycle);
         else refresh(batch, seen, change, lifecycle);
@@ -193,11 +189,14 @@ class OaIssueSyncApplier {
         var issue = seen.issue();
         var source = seen.source();
         if (source.flags().conflict()) return false;
-        if (historicallyClosed(seen) && OaIssueLifecycle.contradictoryArchive(batch.item())) {
+        if (historicallyClosed(seen) && OaIssueLifecycle.invalidArchive(batch.item())) {
             return sources.flagHistoricalArchiveConflict(issue.id());
         }
-        return OaIssueMerge.editable(issue) && expectedDateDiffers(batch.item(), issue, source.mapping())
-                && sources.flagExpectedDateConflict(issue.id(), batch.hash());
+        var previousNote = source.mapping().closeNote();
+        boolean noteConflict = previousNote != null && lifecycle(batch, seen, issue.proposedOn())
+                .mergeNote(issue.description(), previousNote).conflict();
+        boolean dateConflict = OaIssueMerge.editable(issue) && expectedDateDiffers(batch.item(), issue, source.mapping());
+        return (noteConflict || dateConflict) && sources.flagSourceConflict(issue.id(), batch.hash());
     }
 
     private static boolean expectedDateDiffers(Item item, Stored issue, Mapping mapping) {
@@ -225,28 +224,32 @@ class OaIssueSyncApplier {
     private void create(BatchItem batch, OaIssueMerge.Change change, OaIssueLifecycle lifecycle) {
         var item = batch.item();
         var links = change.links();
+        var note = lifecycle.mergeNote(null, null);
         var input = new IssueTypes.Create(item.type(), change.title(), batch.settings().priorityItemId(), null, null, null,
                 null, links.integrationProjectId(), links.productId(), links.deviceModelId(), links.softwareProductId(),
-                change.problem().html(), null, null, null, null);
+                change.problem().html(), null, note.description(), null, null);
         long id = issues.createFromOa(batch.actor(), change.identity(), change.customer(), input, change.problem(),
                 change.solution(), change.workOrder(), lifecycle, batch.runId());
         saveOwners(id, change.owners());
-        var flags = change.flags().withConflict(lifecycle.conflict());
-        sources.save(true, id, item, batch.hash(), change.applied(), change.mapping(), flags, false);
+        var flags = change.flags().withConflict(lifecycle.conflict() || note.conflict());
+        var mapping = change.mapping().withCloseNote(note.appliedCloseNote());
+        sources.save(true, id, item, batch.hash(), change.applied(), mapping, flags, false);
         sources.count(batch.runId(), Result.CREATED, flags.pending());
     }
 
     private void refresh(BatchItem batch, Seen seen, OaIssueMerge.Change change, OaIssueLifecycle lifecycle) {
         var issue = seen.issue();
-        boolean businessAudit = change.changed() || lifecycle.changed(issue);
+        var note = lifecycle.mergeNote(issue.description(), seen.source().mapping().closeNote());
+        boolean businessAudit = change.changed() || lifecycle.changed(issue, note.description());
         if (businessAudit) {
             var edit = new IssueService.OaUpdate(change.identity(), change.title(), change.problem(), change.solution(),
-                    change.customer(), change.links(), change.workOrder());
+                    change.customer(), change.links(), change.workOrder(), note.description());
             issues.updateFromOa(batch.actor(), issue, edit, lifecycle, batch.runId());
         }
         saveOwners(issue.id(), change.owners());
-        var flags = change.flags().withConflict(lifecycle.conflict());
-        saveSource(batch, seen.source(), change.applied(), change.mapping(), flags, change.owners().changed(), businessAudit);
+        var flags = change.flags().withConflict(lifecycle.conflict() || note.conflict());
+        var mapping = change.mapping().withCloseNote(note.appliedCloseNote());
+        saveSource(batch, seen.source(), change.applied(), mapping, flags, change.owners().changed(), businessAudit);
     }
 
     private void saveOwners(long issueId, OaIssueMerge.OwnerEdit owners) {
@@ -258,11 +261,12 @@ class OaIssueSyncApplier {
     private void frozen(BatchItem batch, Seen seen, String number, boolean numberConflict) {
         var issue = seen.issue();
         var source = seen.source();
-        var lifecycle = lifecycle(batch, seen);
+        var lifecycle = lifecycle(batch, seen, issue.proposedOn());
         var expected = frozenExpected(batch.item(), issue, source, lifecycle.status());
-        var mapping = expected.mapping();
-        var flags = source.flags().withConflict(!source.hash().equals(batch.hash()) || numberConflict
-                || lifecycle.conflict() || expected.conflict());
+        var note = lifecycle.mergeNote(issue.description(), source.mapping().closeNote());
+        var mapping = expected.mapping().withCloseNote(note.appliedCloseNote());
+        var flags = source.flags().withConflict(frozenFieldsDiffer(batch, source) || numberConflict
+                || lifecycle.conflict() || expected.conflict() || note.conflict());
         boolean ownersChanged = false;
         if (lifecycle.syncOwners()) {
             var owners = merge.frozenOwners(batch.actor(), batch.cache(), batch.item(), issue, source,
@@ -273,36 +277,27 @@ class OaIssueSyncApplier {
             ownersChanged = owners.changed();
         }
         batch.token().check();
-        boolean businessAudit = !number.equals(issue.issueNo()) || lifecycle.changed(issue) || ownersChanged
-                || !Objects.equals(expected.date(), issue.expectedCompletionDate());
+        boolean businessAudit = !number.equals(issue.issueNo()) || lifecycle.changed(issue, note.description())
+                || ownersChanged || !Objects.equals(expected.date(), issue.expectedCompletionDate());
         if (businessAudit) {
-            issues.updateFrozenFromOa(batch.actor(), issue, number, expected.date(), lifecycle, batch.runId());
+            issues.updateFrozenFromOa(batch.actor(), issue, number, expected.date(), lifecycle, note.description(), batch.runId());
         }
         saveSource(batch, source, source.applied(), mapping, flags, ownersChanged, businessAudit);
+    }
+
+    private boolean frozenFieldsDiffer(BatchItem batch, Source source) {
+        return !source.hash().equals(batch.hash())
+                && OaIssueMerge.frozenFieldsDiffer(batch.item(), sources.rawRows(source.issueId()));
     }
 
     private static FrozenExpected frozenExpected(Item item, Stored issue, Source source, Status target) {
         var current = issue.expectedCompletionDate();
         var mapping = source.mapping();
-        if (source.mappingVersion() >= MAPPING_VERSION && !OaIssueMerge.editable(target)) {
+        if (source.mappingVersion() >= EXPECTED_DATE_MAPPING_VERSION && !OaIssueMerge.editable(target)) {
             return new FrozenExpected(current, mapping, false);
         }
         var expected = OaIssueMerge.expectedDate(item, current, mapping.fields().expectedCompletionDate());
         return new FrozenExpected(expected.value(), mapping.withExpectedCompletionDate(expected.applied()), expected.conflict());
-    }
-
-    private void upgradeExpectedDate(BatchItem batch, Seen seen) {
-        var issue = seen.issue();
-        var source = seen.source();
-        var expected = frozenExpected(batch.item(), issue, source, issue.status());
-        var flags = source.flags().withConflict(expected.conflict());
-        batch.token().check();
-        boolean businessAudit = !Objects.equals(expected.date(), issue.expectedCompletionDate());
-        if (businessAudit) {
-            var preserved = preserveLifecycle(issue, false);
-            issues.updateFrozenFromOa(batch.actor(), issue, issue.issueNo(), expected.date(), preserved, batch.runId());
-        }
-        saveSource(batch, source, source.applied(), expected.mapping(), flags, false, businessAudit);
     }
 
     private void saveSource(BatchItem batch, Source before, Applied applied, Mapping mapping, Flags flags,
@@ -323,23 +318,21 @@ class OaIssueSyncApplier {
         audit.record(batch.actor().id(), "ISSUE", issueId, "OA_UPDATE", SecurityAuditEvents.oaSummary(batch.runId(), changes));
     }
 
-    private static OaIssueLifecycle lifecycle(BatchItem batch, Seen seen) {
+    private static OaIssueLifecycle lifecycle(BatchItem batch, Seen seen, LocalDate fallbackProposedOn) {
         var item = batch.item();
         var issue = seen.issue();
-        var result = OaIssueLifecycle.evaluate(item, issue, issue != null && historicallyClosed(seen));
-        if (!batch.replay() || seen.source().mappingVersion() >= 4 || item.date("GUIDRQ").value() != null
-                || item.date("SHIJWCRQ").value() != null) return result;
+        var source = seen.source();
+        var result = OaIssueLifecycle.evaluate(item, issue, issue != null && historicallyClosed(seen), fallbackProposedOn);
+        boolean upgrading = source != null && source.mappingVersion() < MAPPING_VERSION
+                && (batch.replay() || source.hash().equals(batch.hash()));
+        if (!upgrading || OaIssueLifecycle.archived(item) || item.date("SHIJWCRQ").value() != null) return result;
         boolean protectedStatus = switch (issue.status()) {
             case CLOSED -> historicallyClosed(seen) || issue.closedBy() != null;
             case RESOLVED -> issue.resolvedBy() != null;
-            case UNASSIGNED -> seen.source().mapping().ownersConfirmed();
+            case UNASSIGNED -> source.mapping().ownersConfirmed();
             case IN_PROGRESS -> false;
         };
-        return protectedStatus ? preserveLifecycle(issue, result.conflict()) : result;
-    }
-
-    private static OaIssueLifecycle preserveLifecycle(Stored issue, boolean conflict) {
-        return new OaIssueLifecycle(issue.status(), issue.actualCompletionDate(), issue.resolvedOn(), false, conflict);
+        return protectedStatus ? OaIssueLifecycle.preserve(issue, result.conflict()) : result;
     }
 
     private Seen peek(BatchItem batch) {
@@ -359,11 +352,6 @@ class OaIssueSyncApplier {
 
     private static boolean unchanged(BatchItem batch, Seen seen) {
         return seen.source() != null && seen.source().currentMapping() && seen.source().hash().equals(batch.hash())
-                && batch.item().danh().equals(seen.issue().issueNo());
-    }
-
-    private static boolean upgradesExpectedOnly(BatchItem batch, Seen seen) {
-        return seen.source() != null && seen.source().mappingVersion() == 4 && seen.source().hash().equals(batch.hash())
                 && batch.item().danh().equals(seen.issue().issueNo());
     }
 

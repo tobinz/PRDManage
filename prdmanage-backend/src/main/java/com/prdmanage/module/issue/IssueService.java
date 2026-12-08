@@ -116,7 +116,8 @@ class IssueService {
                       Sanitized solution, WorkOrderFields fields, OaIssueLifecycle lifecycle, long runId) {
         var values = rules.create(input, problem, solution == null ? null : solution.html(), fields);
         return createLocked(actor, identity, customer, input, values, problem,
-                solution == null ? null : new SolutionWrite(solution, null), lifecycle, lifecycle.audit(runId, null));
+                solution == null ? null : new SolutionWrite(solution, null), lifecycle,
+                lifecycle.audit(runId, null, values.description()));
     }
 
     private OaIdentity defaultIdentity(CurrentUser actor, String number) {
@@ -146,22 +147,24 @@ class IssueService {
         var values = new Values(IssueChecks.title(change.title()), current.type(), current.priorityItemId(),
                 current.importanceItemId(), current.urgencyItemId(), current.moduleItemId(), current.rdProjectId(),
                 change.links(), problem == null ? current.problemHtml() : problem.html(),
-                current.reproductionSteps(), current.description(),
+                current.reproductionSteps(), change.description(),
                 solution == null ? current.solutionHtml() : solution.html(), change.fields());
         rules.validateDictionaries(values, current);
         issues.update(current, values, change.identity(), change.customer(), lifecycle, clock.utcDateTime());
         content.bind(actor, current.id(), problem, null, null, solution == null ? null : new SolutionWrite(solution, null));
-        audit.record(actor.id(), TargetType.ISSUE.name(), current.id(), "OA_UPDATE", lifecycle.audit(runId, current));
+        audit.record(actor.id(), TargetType.ISSUE.name(), current.id(), "OA_UPDATE",
+                lifecycle.audit(runId, current, change.description()));
     }
 
     void updateFrozenFromOa(CurrentUser actor, Stored current, String number, LocalDate expectedCompletionDate,
-                            OaIssueLifecycle lifecycle, long runId) {
-        issues.updateFrozen(current, number, expectedCompletionDate, lifecycle, clock.utcDateTime());
-        audit.record(actor.id(), TargetType.ISSUE.name(), current.id(), "OA_UPDATE", lifecycle.audit(runId, current));
+                            OaIssueLifecycle lifecycle, String description, long runId) {
+        issues.updateFrozen(current, number, expectedCompletionDate, lifecycle, description, clock.utcDateTime());
+        audit.record(actor.id(), TargetType.ISSUE.name(), current.id(), "OA_UPDATE",
+                lifecycle.audit(runId, current, description));
     }
 
     record OaUpdate(OaIdentity identity, String title, Sanitized problem, Sanitized solution, Long customer,
-                    Links links, WorkOrderFields fields) {
+                    Links links, WorkOrderFields fields, String description) {
     }
 
     public Detail update(CurrentUser actor, long issueId, Update input) {

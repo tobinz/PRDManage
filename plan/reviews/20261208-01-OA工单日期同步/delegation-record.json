@@ -1,0 +1,8 @@
+{
+  "dispatcher_id": "/root",
+  "role": "ewan-plan-reviewer",
+  "skill": "ewan-plan-review",
+  "run_id": "oa-date-20261208-review1",
+  "record_path": "plan/reviews/20261208-01-OA工单日期同步/dispatch.json",
+  "record_sha256": "c9d98e05d9850c45851d4cebdfebb96c5621e77abc4746296cb5a7576d5a47c2"
+}
