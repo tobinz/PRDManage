@@ -28,8 +28,11 @@ class PerformanceMapper {
                                WHERE dr.department_id=u.department_id AND dr.role_id=r.id))
             )
             """;
-    private static final String PERSON_FIELDS = "u.id AS user_id,u.user_no,u.display_name,d.name AS department_name,u.status ";
+    private static final String PERSON_FIELDS = """
+            u.id AS user_id,u.user_no,u.display_name,d.name AS department_name,u.status,u.employment_status
+            """;
     private static final String PERSON_ORDER = " ORDER BY u.display_name,u.id";
+    private static final String ISSUE_ADJUSTMENT_TYPES = "a.module_type IN ('ISSUE','PRESALES_SUPPORT','OTHER')";
     private static final String EVALUATION = """
             , work AS (
                 SELECT p.user_id,i.id AS issue_id,i.issue_no,i.title,i.status,i.proposed_on,i.expected_completion_date,
@@ -58,7 +61,7 @@ class PerformanceMapper {
             WHERE overdue_days>0
             """;
     private static final String TOTALS = """
-            SELECT p.user_id,p.user_no,p.display_name,p.department_name,p.status,
+            SELECT p.user_id,p.user_no,p.display_name,p.department_name,p.status,p.employment_status,
                    %s AS applied_count,%s AS carried_over_count,%s AS total_count,
                    %s AS completed_count,%s AS overdue_completed_count,%s AS incomplete_count,
                    %s AS overdue_incomplete_count,COALESCE(SUM(e.overdue_days),0) AS overdue_days,
@@ -67,26 +70,26 @@ class PerformanceMapper {
             LEFT JOIN (
                 SELECT a.user_id,SUM(a.adjustment_score) AS adjustment_score,COUNT(*) AS adjustment_count
                 FROM people p JOIN t_performance_adjustment a ON a.user_id=p.user_id
-                WHERE a.assessment_month=:compactMonth GROUP BY a.user_id
+                WHERE a.assessment_month=:compactMonth AND %s GROUP BY a.user_id
             ) a ON a.user_id=p.user_id
-            GROUP BY p.user_id,p.user_no,p.display_name,p.department_name,p.status,a.adjustment_score,a.adjustment_count
+            GROUP BY p.user_id,p.user_no,p.display_name,p.department_name,p.status,p.employment_status,
+                     a.adjustment_score,a.adjustment_count
             ORDER BY p.display_name,p.user_id
             """.formatted(Metric.APPLIED.count(), Metric.CARRIED_OVER.count(), Metric.TOTAL.count(),
                     Metric.COMPLETED.count(), Metric.OVERDUE_COMPLETED.count(), Metric.INCOMPLETE.count(),
-                    Metric.OVERDUE_INCOMPLETE.count());
+                    Metric.OVERDUE_INCOMPLETE.count(), ISSUE_ADJUSTMENT_TYPES);
     private static final String SCORE_ADJUSTMENTS = """
             SELECT a.id,a.assessment_month,a.module_type,a.business_id,
-                   COALESCE(i.issue_no,s.support_no,r.project_no) AS business_no,
-                   COALESCE(i.title,s.title,r.name) AS business_name,FALSE AS business_readable,
+                   COALESCE(i.issue_no,s.support_no) AS business_no,
+                   COALESCE(i.title,s.title) AS business_name,FALSE AS business_readable,
                    a.adjustment_score,a.description,a.adjusted_by,u.display_name AS adjusted_by_name,a.adjusted_on
             FROM t_performance_adjustment a
             JOIN t_user u ON u.id=a.adjusted_by
             LEFT JOIN t_issue i ON a.module_type='ISSUE' AND i.id=a.business_id
             LEFT JOIN t_presales_support s ON a.module_type='PRESALES_SUPPORT' AND s.id=a.business_id
-            LEFT JOIN t_rd_project r ON a.module_type='RD_PROJECT' AND r.id=a.business_id
-            WHERE a.user_id=:personId AND a.assessment_month=:compactMonth
+            WHERE a.user_id=:personId AND a.assessment_month=:compactMonth AND %s
             ORDER BY a.adjusted_on DESC,a.id DESC
-            """;
+            """.formatted(ISSUE_ADJUSTMENT_TYPES);
 
     private final JdbcClient jdbc;
 
@@ -103,17 +106,32 @@ class PerformanceMapper {
                 .query(Person.class).optional();
     }
 
-    List<Aggregate> totals(PeopleFilter filter, AssessmentPeriod period, SqlScope issueScope, long offset, int limit) {
-        return totalsQuery(filter, period, issueScope, offset, limit).bind(jdbc).query(Aggregate.class).list();
+    List<Person> people(SqlQuery selection) {
+        return selection.bind(jdbc).query(Person.class).list();
     }
 
-    static SqlQuery totalsQuery(PeopleFilter filter, AssessmentPeriod period, SqlScope issueScope, long offset, int limit) {
+    static SqlQuery pageOfPeople(PeopleFilter filter, long offset, int limit) {
         var parameters = filter.parameters();
         parameters.put("peopleOffset", offset);
         parameters.put("peopleLimit", limit);
+        return new SqlQuery("SELECT " + PERSON_FIELDS + filter.where() + PERSON_ORDER
+                + " LIMIT :peopleLimit OFFSET :peopleOffset", parameters);
+    }
+
+    static SqlQuery selectedPeople(PeopleFilter filter, List<Long> ids) {
+        var parameters = filter.parameters();
+        parameters.put("selectedPeopleIds", ids);
+        return new SqlQuery("SELECT " + PERSON_FIELDS + filter.where() + " AND u.id IN (:selectedPeopleIds)", parameters);
+    }
+
+    List<Aggregate> totals(SqlQuery people, AssessmentPeriod period, SqlScope issueScope) {
+        return totalsQuery(people, period, issueScope).bind(jdbc).query(Aggregate.class).list();
+    }
+
+    static SqlQuery totalsQuery(SqlQuery people, AssessmentPeriod period, SqlScope issueScope) {
+        var parameters = new HashMap<>(people.parameters());
         parameters.put("compactMonth", period.compactMonth());
-        return evaluate(people(filter.where() + PERSON_ORDER + " LIMIT :peopleLimit OFFSET :peopleOffset"),
-                TOTALS, period, issueScope, parameters);
+        return evaluate(peopleCte(people), TOTALS, period, issueScope, parameters);
     }
 
     int countIssues(long personId, AssessmentPeriod period, SqlScope scope, Metric metric) {
@@ -161,8 +179,8 @@ class PerformanceMapper {
         return new SqlQuery(people + evaluated + sql, parameters);
     }
 
-    private static String people(String where) {
-        return "WITH people AS (SELECT " + PERSON_FIELDS + where + ")";
+    static String peopleCte(SqlQuery selection) {
+        return "WITH people AS (" + selection.sql() + ")";
     }
 
     record SqlQuery(String sql, Map<String, Object> parameters) {
@@ -180,13 +198,14 @@ class PerformanceMapper {
         }
     }
 
-    record PeopleFilter(String q, boolean includeInactive, SqlScope scope, Long targetPerson) {
+    record PeopleFilter(String q, boolean includeInactive, boolean includeDeparted, SqlScope scope, Long targetPerson) {
         String where() {
             String statuses = includeInactive ? " IN ('ACTIVE','DISABLED')" : "='ACTIVE'";
+            String employment = includeDeparted ? "" : " AND u.employment_status <> 'LEFT'";
             String search = q == null ? "" : " AND (u.display_name LIKE :q ESCAPE '!' OR u.user_no LIKE :q ESCAPE '!')";
             String exact = targetPerson == null ? "" : " AND u.id=:targetPerson";
             return PEOPLE + "WHERE u.status" + statuses + " " + ENGINEER
-                    + " AND (" + scope.predicate() + ")" + search + exact;
+                    + " AND (" + scope.predicate() + ")" + employment + search + exact;
         }
 
         Map<String, Object> parameters() {
@@ -198,11 +217,12 @@ class PerformanceMapper {
     }
 
     record Aggregate(long userId, String userNo, String displayName, String departmentName, String status,
+                     String employmentStatus,
                      int appliedCount, int carriedOverCount, int totalCount, int completedCount,
                      int overdueCompletedCount, int incompleteCount, int overdueIncompleteCount, long overdueDays,
                      BigDecimal adjustmentScore, int adjustmentCount) {
         Person person() {
-            return new Person(userId, userNo, displayName, departmentName, status);
+            return new Person(userId, userNo, displayName, departmentName, status, employmentStatus);
         }
 
         Totals totals() {

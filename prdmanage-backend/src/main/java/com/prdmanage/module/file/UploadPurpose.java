@@ -13,6 +13,8 @@ public enum UploadPurpose {
     PRESALES_REPORT_IMAGE(TargetType.PRESALES_SUPPORT, "t_presales_support_attachment", "support_id", "REPORT_IMAGE", true),
     DEVICE_IMAGE(TargetType.DEVICE_MODEL, "t_device_image", "device_model_id", null, true),
     INTEGRATION_TASK_ATTACHMENT(TargetType.INTEGRATION_TASK, "t_integration_task_attachment", "task_id", null, false),
+    PERF_ADJUSTMENT_ATTACHMENT(TargetType.PERFORMANCE_ADJUSTMENT,
+            "t_performance_adjustment_attachment", "adjustment_id", null, false),
     COMMENT_ATTACHMENT(null, "t_comment_attachment", "comment_id", null, false),
     DOCUMENT_VERSION(null, "t_document_version", "document_id", null, false);
 

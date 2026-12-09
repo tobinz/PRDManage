@@ -1,5 +1,6 @@
 package com.prdmanage.module.performance.adjustment;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.prdmanage.common.PageResult;
 import com.prdmanage.module.access.TargetType;
 import jakarta.validation.constraints.NotNull;
@@ -67,12 +68,12 @@ final class PerformanceAdjustmentTypes {
 
     record AdjustmentLookup(String assessmentMonth, ModuleType moduleType, long userId, String userName, String userNo,
                             Long businessId, String businessNo, String businessName, BigDecimal performanceDeduction,
-                            AdjustmentRow existing) {
+                            AdjustmentDetail existing) {
     }
 
     record AdjustmentWrite(String assessmentMonth, @NotNull ModuleType moduleType, @Positive Long businessId,
                            @NotNull @Positive Long userId, BigDecimal adjustmentScore, String description,
-                           @PositiveOrZero Long version) {
+                           @PositiveOrZero Long version, List<@NotNull @Positive Long> attachmentFileIds) {
     }
 
     record OwnerCandidate(long userId, String displayName, String userNo, String departmentName) {
@@ -87,5 +88,11 @@ final class PerformanceAdjustmentTypes {
                          boolean businessReadable, BigDecimal performanceDeduction, BigDecimal adjustmentScore,
                          BigDecimal scoreAfterAdjustment, String description, long adjustedBy, String adjustedByName,
                          LocalDate adjustedOn, Instant createTime, Instant updateTime, long version) {
+    }
+
+    record AdjustmentDetail(@JsonUnwrapped AdjustmentRow row, List<Attachment> attachments) {
+    }
+
+    record Attachment(long fileId, String originalName, String mediaType, long sizeBytes, String purpose) {
     }
 }

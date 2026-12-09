@@ -41,6 +41,9 @@ class DocumentWrites {
 
     @Transactional(isolation = Isolation.READ_COMMITTED, propagation = Propagation.REQUIRES_NEW)
     public WriteResult create(CurrentUser actor, Create input) {
+        if (!input.targetType().supportsDocuments()) {
+            throw DocumentErrors.invalid("targetType", "请选择支持绑定文档的业务对象");
+        }
         var target = new ObjectKey(input.targetType(), input.targetId());
         access.requireReadable(actor, target);
         var request = new Request(input.clientRequestId(), commands.digest("CREATE", null, input));

@@ -1,5 +1,7 @@
 package com.prdmanage.module.access;
 
+import static com.prdmanage.module.access.CollaborationTargets.Purpose.COMMENT;
+import static com.prdmanage.module.access.CollaborationTargets.Purpose.DOCUMENT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,7 +19,7 @@ class CollaborationTargetsTest {
 
     @Test
     void groupedTypesUseIndependentScopesBeforeTheUnion() {
-        var selected = targets.select(ACTOR, "TASK", null, null, "a_%!");
+        var selected = targets.select(ACTOR, "TASK", null, null, "a_%!", COMMENT);
         assertTrue(selected.cte().contains("project_tree"));
         assertTrue(selected.cte().contains("source.id=:collaboration_RD_TASK_id OR source.id=:collaboration_RD_TASK_idMore"));
         assertTrue(selected.cte().contains("source.id=:collaboration_INTEGRATION_TASK_id"));
@@ -27,11 +29,21 @@ class CollaborationTargetsTest {
 
     @Test
     void sameIdRequiresAnExplicitType() {
-        assertThrows(ApiException.class, () -> targets.select(ACTOR, "PRODUCT", null, 12L, null));
-        var selected = targets.select(ACTOR, "PRODUCT", TargetType.SOFTWARE_PRODUCT, 12L, null);
+        assertThrows(ApiException.class, () -> targets.select(ACTOR, "PRODUCT", null, 12L, null, COMMENT));
+        var selected = targets.select(ACTOR, "PRODUCT", TargetType.SOFTWARE_PRODUCT, 12L, null, COMMENT);
         assertTrue(selected.cte().contains("t_software_product"));
         assertFalse(selected.cte().contains("t_product"));
         assertEquals(Map.of("collaborationId", 12L), selected.parameters());
+    }
+
+    @Test
+    void excludesCommentOnlySourcesFromDocumentCandidates() {
+        var comments = targets.select(ACTOR, null, null, null, null, COMMENT);
+        assertTrue(comments.cte().contains("t_performance_adjustment source JOIN t_user adj_user"));
+        var documents = targets.select(ACTOR, null, null, null, null, DOCUMENT);
+        assertFalse(documents.cte().contains("t_performance_adjustment"));
+        assertThrows(ApiException.class,
+                () -> targets.select(ACTOR, null, TargetType.PERFORMANCE_ADJUSTMENT, 12L, null, DOCUMENT));
     }
 
     private static final class TestScope implements ObjectScopePolicy {

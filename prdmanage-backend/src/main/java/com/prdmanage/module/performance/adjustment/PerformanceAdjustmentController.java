@@ -34,7 +34,7 @@ class PerformanceAdjustmentController {
     }
 
     @GetMapping("/{id}")
-    Result<AdjustmentRow> get(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id) {
+    Result<AdjustmentDetail> get(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id) {
         return Result.ok(service.get(actor, id));
     }
 
@@ -79,12 +79,12 @@ class PerformanceAdjustmentController {
     }
 
     @PostMapping
-    Result<AdjustmentRow> create(@AuthenticationPrincipal CurrentUser actor, @Valid @RequestBody AdjustmentWrite input) {
+    Result<AdjustmentDetail> create(@AuthenticationPrincipal CurrentUser actor, @Valid @RequestBody AdjustmentWrite input) {
         return Result.ok(service.create(actor, input));
     }
 
     @PutMapping("/{id}")
-    Result<AdjustmentRow> update(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id,
+    Result<AdjustmentDetail> update(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id,
                                  @Valid @RequestBody AdjustmentWrite input) {
         return Result.ok(service.update(actor, id, input));
     }

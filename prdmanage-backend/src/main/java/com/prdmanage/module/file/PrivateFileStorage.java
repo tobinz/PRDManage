@@ -38,6 +38,20 @@ class PrivateFileStorage {
         Files.move(path(key, ".part"), path(key, ""), StandardCopyOption.ATOMIC_MOVE);
     }
 
+    void checkStage(String key, StageCheck check) throws IOException {
+        Path staged = path(key, ".part");
+        if (!Files.isRegularFile(staged, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("无效的暂存文件");
+        }
+        check.read(staged);
+    }
+
+    @FunctionalInterface
+    interface StageCheck {
+        /** Read the private file for validation and close all handles before returning. */
+        void read(Path staged) throws IOException;
+    }
+
     InputStream read(String key) throws IOException {
         return Files.newInputStream(path(key, ""), LinkOption.NOFOLLOW_LINKS);
     }

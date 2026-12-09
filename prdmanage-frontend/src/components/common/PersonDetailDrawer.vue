@@ -82,6 +82,7 @@ onScopeDispose(() => { requestSequence++ })
           <dt>联系电话</dt><dd>{{ profile.phone || '—' }}</dd>
           <dt>电子邮箱</dt><dd>{{ profile.email || '—' }}</dd>
           <dt>账号状态</dt><dd><StatusLabel :status="profile.status" /></dd>
+          <dt>在职状态</dt><dd>{{ profile.employmentStatus === 'LEFT' ? '已离职' : '在职' }}</dd>
         </dl>
         <section v-for="group in groups" :key="group.key" class="surface person-work">
           <h3>{{ group.title }}</h3>

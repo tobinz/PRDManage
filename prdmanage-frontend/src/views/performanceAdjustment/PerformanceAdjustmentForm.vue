@@ -3,11 +3,13 @@ import { computed, onMounted, onScopeDispose, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   performanceAdjustmentApi, type AdjustmentBusinessOption, type AdjustmentKey, type AdjustmentLookup,
-  type AdjustmentModuleType, type AdjustmentRow, type AdjustmentWrite, type WizardCandidate,
+  type AdjustmentDetail, type AdjustmentModuleType, type AdjustmentRow, type AdjustmentWrite, type WizardCandidate,
 } from '../../api/performanceAdjustment'
+import type { PrivateFile } from '../../api/file'
 import FormField from '../../components/common/FormField.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import PersonSelect from '../../components/common/PersonSelect.vue'
+import PrivateAttachments from '../../components/common/PrivateAttachments.vue'
 import { describeError, useFormFeedback } from '../../composables/useFormFeedback'
 import { useListDrillBack } from '../../composables/useListReturn'
 import { useNotice } from '../../composables/useNotice'
@@ -53,7 +55,9 @@ const draft = reactive({
   adjustmentScore: '' as number | '',
   description: '',
 })
-const record = ref<AdjustmentRow>()
+const record = ref<AdjustmentDetail>()
+const attachments = ref<PrivateFile[]>([])
+const attachmentBusy = ref(false)
 const business = ref<AdjustmentBusinessOption | null>(null)
 const step = ref<1 | 2 | 3 | 4>(locked ? 4 : 1)
 const candidate = ref<WizardCandidate | null>(null)
@@ -68,7 +72,7 @@ const stages = [
 ]
 const visibleStages = computed(() => draft.moduleType === 'OTHER' ? stages.filter(stage => stage.value !== 3) : stages)
 const currentRecord = computed(() => regular ? record.value : context.value?.existing ?? undefined)
-const canSave = computed(() => !loading.value && (regular ? !!record.value : !!context.value
+const canSave = computed(() => !loading.value && !attachmentBusy.value && (regular ? !!record.value : !!context.value
   && session.can('PERFORMANCE_ADJUSTMENT', currentRecord.value ? 'EDIT' : 'CREATE')))
 const canAdvance = computed(() => {
   if (step.value === 1) return adjustmentMonthPattern.test(draft.assessmentMonth)
@@ -125,6 +129,7 @@ async function loadRegular() {
     const linked = await readBusiness(current)
     if (request !== generation) return
     record.value = current
+    attachments.value = [...current.attachments]
     business.value = linked
     draft.assessmentMonth = adjustmentMonthInput(current.assessmentMonth)
     draft.moduleType = current.moduleType
@@ -158,6 +163,7 @@ async function loadStep4() {
   loading.value = true
   loadError.value = ''
   context.value = undefined
+  attachments.value = []
   try {
     const key = locked ? await lockedKey() : wizardKey()
     if (!key) throw new Error('请选择考核人员和关联事项')
@@ -165,6 +171,7 @@ async function loadStep4() {
     if (request !== generation) return
     if (locked && id && result.existing?.id !== id) throw new Error('绩效调整已变更，请返回考核得分明细并刷新')
     context.value = result
+    attachments.value = [...(result.existing?.attachments ?? [])]
     draft.adjustmentScore = result.existing?.adjustmentScore ?? ''
     draft.description = result.existing?.description ?? ''
   } catch (error) {
@@ -192,6 +199,7 @@ function previous() {
     generation++
     loading.value = false
     context.value = undefined
+    attachments.value = []
     step.value = draft.moduleType === 'OTHER' ? 2 : 3
   } else if (step.value === 3) {
     candidate.value = null
@@ -226,6 +234,7 @@ function validate(): AdjustmentWrite | undefined {
   return {
     assessmentMonth: compactAdjustmentMonth(key.assessmentMonth), moduleType: key.moduleType,
     businessId: key.businessId, userId: key.userId, adjustmentScore: score, description,
+    attachmentFileIds: attachments.value.map(file => file.fileId),
   }
 }
 
@@ -256,6 +265,7 @@ function save() {
 if (wizard) watch([() => draft.assessmentMonth, () => draft.moduleType, () => draft.userId], () => {
   candidate.value = null
   context.value = undefined
+  attachments.value = []
   clearFeedback()
 })
 onMounted(() => {
@@ -340,12 +350,19 @@ onScopeDispose(() => { generation++ })
               <textarea :id="field" v-model="draft.description" rows="4" :aria-describedby="descriptionId" required />
             </FormField>
           </div>
+          <section v-if="regular || (step === 4 && context)" class="adjustment-attachments">
+            <h2>附件</h2>
+            <PrivateAttachments v-model="attachments" purpose="PERF_ADJUSTMENT_ATTACHMENT"
+              :readonly="!regular && !session.can('PERFORMANCE_ADJUSTMENT', currentRecord ? 'EDIT' : 'CREATE')"
+              @busy="attachmentBusy = $event" />
+          </section>
         </fieldset>
         <p v-if="failure" class="inline-error" role="alert">{{ failure }}</p>
-        <p v-if="!regular && context?.existing && !canSave" class="inline-error" role="status">该组合已有绩效调整记录，当前账号没有编辑权限。</p>
+        <p v-if="!regular && context?.existing && !session.can('PERFORMANCE_ADJUSTMENT', 'EDIT')"
+          class="inline-error" role="status">该组合已有绩效调整记录，当前账号没有编辑权限。</p>
         <div class="actions form-actions">
           <button class="button" type="button" :disabled="pending" @click="pageReturn.returnTo(router, from)">取消</button>
-          <button v-if="wizard && step > 1" class="button" type="button" :disabled="pending" @click="previous">上一步</button>
+          <button v-if="wizard && step > 1" class="button" type="button" :disabled="pending || attachmentBusy" @click="previous">上一步</button>
           <button v-if="wizard && step < 4" class="button primary" type="submit" :disabled="!canAdvance">下一步</button>
           <button v-else class="button primary" type="submit" :disabled="pending || !canSave">{{ pending ? '正在保存…' : '保存' }}</button>
         </div>
@@ -368,4 +385,5 @@ onScopeDispose(() => { generation++ })
 .adjustment-context { padding: 12px; margin: 0; background: var(--subtle); border: 1px solid var(--border); border-radius: 5px; }
 .adjustment-context dd { overflow-wrap: anywhere; }
 .score-fields { margin-top: 16px; }
+.adjustment-attachments h2 { margin: 16px 0 8px; font-size: 16px; }
 </style>

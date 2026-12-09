@@ -4,6 +4,7 @@ import static com.prdmanage.module.performance.PerformanceEvaluationRules.deduct
 
 import com.prdmanage.module.performance.PerformanceEvaluationRules.AssessmentPeriod;
 import com.prdmanage.module.performance.PerformanceTypes.Issue;
+import com.prdmanage.module.performance.PerformanceTypes.Totals;
 import java.math.BigDecimal;
 
 final class PerformanceScorer {
@@ -23,6 +24,14 @@ final class PerformanceScorer {
         BigDecimal applicationBonus = BigDecimal.valueOf(applicationSteps).setScale(1);
         BigDecimal score = BASE.subtract(deduction).add(punctual).add(applicationBonus).max(ZERO);
         return new Score(BASE, deduction, punctual, applicationBonus, score);
+    }
+
+    static Score calculate(Totals totals) {
+        return calculate(totals.appliedCount(), totals.completedCount(), totals.overdueDays());
+    }
+
+    static BigDecimal taskScore(long overdueDays) {
+        return BASE.subtract(deduction(overdueDays)).max(ZERO);
     }
 
     static BigDecimal finalScore(BigDecimal rawScore, BigDecimal adjustmentScore) {

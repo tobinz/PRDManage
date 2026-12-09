@@ -27,7 +27,8 @@ class PersonProfileMapper {
 
     Person person(long id) {
         return jdbc.sql("""
-                SELECT u.user_no,u.display_name,d.name AS department_name,u.job_title,u.phone,u.email,u.status
+                SELECT u.user_no,u.display_name,d.name AS department_name,u.job_title,u.phone,u.email,u.status,
+                       u.employment_status
                 FROM t_user u JOIN t_department d ON d.id=u.department_id WHERE u.id=:personId
                 """).param("personId", id).query(Person.class).optional().orElseThrow(SystemChecks::notFound);
     }
@@ -75,7 +76,7 @@ class PersonProfileMapper {
     }
 
     record Person(String userNo, String displayName, String departmentName, String jobTitle, String phone,
-                  String email, String status) {
+                  String email, String status, String employmentStatus) {
     }
 
     record Dates(LocalDate businessDate, LocalDate monthStart, LocalDate yearStart, int superOverdueDays) {

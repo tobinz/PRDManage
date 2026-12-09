@@ -1,5 +1,6 @@
 package com.prdmanage.module.file;
 
+import static com.prdmanage.module.file.UploadPurpose.PERF_ADJUSTMENT_ATTACHMENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -16,6 +17,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -32,6 +34,14 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
+import org.apache.poi.poifs.filesystem.POIFSFileSystem;
+import org.apache.poi.util.Units;
+import org.apache.poi.xwpf.usermodel.Document;
+import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -169,6 +179,136 @@ class FileStageIntegrationTest {
             replace(ADMIN, List.of());
             assertThat(upload(ADMIN, file, UploadPurpose.ISSUE_PROBLEM_IMAGE).statusCode()).isEqualTo(422);
         }
+    }
+
+    @Test
+    void acceptsWordAndImagesForAdjustmentAttachmentsAndProtectsTemporaryOriginals() throws Exception {
+        var docx = wordPackage(work.resolve("说明.docx"), null);
+        var doc = oleFile(work.resolve("旧版.doc"), "WordDocument");
+        var png = TestPng.withSize(work.resolve("照片.png"), 512);
+        for (var sample : Map.of(docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                doc, "application/msword", png, "image/png").entrySet()) {
+            var upload = upload(ADMIN, sample.getKey(), PERF_ADJUSTMENT_ATTACHMENT);
+            long id = fileId(upload);
+            assertThat(data(upload).path("mediaType").asText()).isEqualTo(sample.getValue());
+            String endpoint = "/api/files/" + id + "/content";
+            var original = request(ADMIN, endpoint, false);
+            assertThat(original.statusCode()).isEqualTo(200);
+            assertThat(original.body()).isEqualTo(Files.readAllBytes(sample.getKey()));
+            assertThat(request(OTHER, endpoint, false).statusCode()).isEqualTo(404);
+            expire(id);
+            assertThat(request(ADMIN, endpoint, false).statusCode()).isEqualTo(404);
+            cleanup.clean();
+            assertThat(state(id)).isEqualTo("PURGED");
+        }
+    }
+
+    @Test
+    void rejectsMismatchedAndMalformedWordPackagesAndClearsTheirStagingFiles() throws Exception {
+        var fakeDoc = oleFile(work.resolve("not-word.doc"), "Workbook");
+        var fakePdf = Files.writeString(work.resolve("not-pdf.pdf"), "%PDF-1.7\nmissing trailer");
+        var fakeWord = Files.writeString(work.resolve("not-word.docx"), "no zip");
+        var external = wordPackage(work.resolve("external.docx"), """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId1"
+                    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+                    TargetMode="External" Target="https://example.invalid/document.xml"/>
+                </Relationships>
+                """);
+        for (Path invalid : List.of(fakeDoc, fakePdf, fakeWord, external, oversizedXmlPart())) {
+            var rejected = upload(ADMIN, invalid, PERF_ADJUSTMENT_ATTACHMENT);
+            assertThat(rejected.statusCode()).as(invalid.getFileName().toString()).isEqualTo(422);
+            assertThat(data(rejected).path("errorCode").asText()).isEqualTo("UNSUPPORTED_FILE_TYPE");
+            var key = jdbc.sql("""
+                    SELECT CONVERT(storage_key USING ascii) FROM t_file
+                    WHERE original_name=:name AND uploaded_by=:actor ORDER BY id DESC LIMIT 1
+                    """).param("name", invalid.getFileName().toString()).param("actor", ADMIN.id())
+                    .query(String.class).single();
+            assertThat(settings.root.resolve(key)).doesNotExist();
+            assertThat(settings.root.resolve(key + ".part")).doesNotExist();
+        }
+        // Failed upload rows are eligible for cleanup immediately.
+        cleanup.clean();
+    }
+
+    @Test
+    void acceptsAWordPackageNearTheMultipartLimitWithoutLeavingItsStage() throws Exception {
+        var small = wordPackage(work.resolve("base.docx"), null);
+        var image = TestPng.withSize(work.resolve("large.png"), 52_400_000);
+        var large = work.resolve("large.docx");
+        try (var input = new ZipInputStream(Files.newInputStream(small));
+             var output = new ZipOutputStream(Files.newOutputStream(large))) {
+            ZipEntry entry;
+            while ((entry = input.getNextEntry()) != null) {
+                if ("word/media/image1.png".equals(entry.getName())) continue;
+                output.putNextEntry(new ZipEntry(entry.getName()));
+                input.transferTo(output);
+                output.closeEntry();
+            }
+            storedPart(output, image, "word/media/image1.png");
+        }
+        assertThat(Files.size(large)).isBetween(52_400_000L, FileSettings.MAX_BYTES);
+        long id = fileId(upload(ADMIN, large, PERF_ADJUSTMENT_ATTACHMENT));
+        var key = jdbc.sql("SELECT CONVERT(storage_key USING ascii) FROM t_file WHERE id=:id")
+                .param("id", id).query(String.class).single();
+        assertThat(settings.root.resolve(key)).exists();
+        assertThat(settings.root.resolve(key + ".part")).doesNotExist();
+        expire(id);
+        cleanup.clean();
+        assertThat(state(id)).isEqualTo("PURGED");
+    }
+
+    private Path oversizedXmlPart() throws IOException {
+        Path path = work.resolve("compressed-xml.docx");
+        try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
+            zip.putNextEntry(new ZipEntry("word/document.xml"));
+            var bytes = new byte[8192];
+            for (int block = 0; block < 256; block++) zip.write(bytes);
+            zip.closeEntry();
+        }
+        return path;
+    }
+
+    private Path wordPackage(Path path, String relationships) throws Exception {
+        if (relationships == null) {
+            try (var word = new XWPFDocument(); var output = Files.newOutputStream(path)) {
+                var run = word.createParagraph().createRun();
+                run.setText("绩效调整附件验收");
+                try (var image = Files.newInputStream(TestPng.withSize(work.resolve("small-image.png"), 512))) {
+                    run.addPicture(image, Document.PICTURE_TYPE_PNG, "image.png", Units.toEMU(50), Units.toEMU(50));
+                }
+                word.write(output);
+            }
+        } else {
+            try (var zip = new ZipOutputStream(Files.newOutputStream(path))) {
+                zip.putNextEntry(new ZipEntry("_rels/.rels"));
+                zip.write(relationships.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+        return path;
+    }
+
+    private static Path oleFile(Path path, String stream) throws IOException {
+        try (var ole = new POIFSFileSystem(); var output = Files.newOutputStream(path)) {
+            ole.createDocument(new ByteArrayInputStream(new byte[]{(byte) 0xec, (byte) 0xa5, 0, 0}), stream);
+            ole.writeFilesystem(output);
+        }
+        return path;
+    }
+
+    private static void storedPart(ZipOutputStream output, Path image, String name) throws IOException {
+        var crc = new CRC32();
+        try (var input = new java.util.zip.CheckedInputStream(Files.newInputStream(image), crc)) {
+            input.transferTo(java.io.OutputStream.nullOutputStream());
+        }
+        var entry = new ZipEntry(name);
+        entry.setMethod(ZipEntry.STORED);
+        entry.setSize(Files.size(image));
+        entry.setCrc(crc.getValue());
+        output.putNextEntry(entry);
+        Files.copy(image, output);
+        output.closeEntry();
     }
 
     @Test

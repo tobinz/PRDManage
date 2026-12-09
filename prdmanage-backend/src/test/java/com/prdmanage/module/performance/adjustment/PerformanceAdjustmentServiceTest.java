@@ -1,5 +1,6 @@
 package com.prdmanage.module.performance.adjustment;
 
+import static com.prdmanage.module.file.UploadPurpose.PERF_ADJUSTMENT_ATTACHMENT;
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.ADJUSTMENT_MODULE;
 import static com.prdmanage.module.performance.adjustment.PerformanceAdjustmentTypes.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -13,6 +14,7 @@ import com.prdmanage.common.CurrentUser;
 import com.prdmanage.module.access.ObjectAccessService;
 import com.prdmanage.module.access.ObjectKey;
 import com.prdmanage.module.access.TargetType;
+import com.prdmanage.module.file.FileBindingService;
 import com.prdmanage.module.performance.adjustment.PerformanceAdjustmentMapper.LockedAdjustment;
 import com.prdmanage.module.system.OperationAudit;
 import com.prdmanage.module.system.permission.PermissionService;
@@ -22,6 +24,7 @@ import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -44,10 +47,11 @@ class PerformanceAdjustmentServiceTest {
     private final PerformanceAdjustmentMapper mapper = mock(PerformanceAdjustmentMapper.class);
     private final PermissionService permissions = mock(PermissionService.class);
     private final ObjectAccessService access = mock(ObjectAccessService.class);
+    private final FileBindingService files = mock(FileBindingService.class);
     private final OperationAudit audit = mock(OperationAudit.class);
     private final BusinessClock clock = mock(BusinessClock.class);
     private final PerformanceAdjustmentService service =
-            new PerformanceAdjustmentService(mapper, permissions, access, audit, clock);
+            new PerformanceAdjustmentService(mapper, permissions, access, files, audit, clock);
 
     @BeforeEach
     void contact() {
@@ -57,7 +61,7 @@ class PerformanceAdjustmentServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"202613", "2026-00", "020612", "2026-1"})
     void rejectsInvalidAssessmentMonth(String month) {
-        var input = new AdjustmentWrite(month, ModuleType.OTHER, null, RECIPIENT, BigDecimal.ONE, "说明", null);
+        var input = new AdjustmentWrite(month, ModuleType.OTHER, null, RECIPIENT, BigDecimal.ONE, "说明", null, null);
         assertProblem(() -> service.create(ACTOR, input), HttpStatus.UNPROCESSABLE_ENTITY, "VALIDATION_FAILED");
         verifyNoInteractions(mapper, audit);
     }
@@ -75,7 +79,7 @@ class PerformanceAdjustmentServiceTest {
     @ValueSource(strings = {"0.0", "0.11", "-1000.0", "999.91"})
     void rejectsOutOfRangeOrImpreciseScores(String score) {
         var input = new AdjustmentWrite("202611", ModuleType.OTHER, null, RECIPIENT,
-                new BigDecimal(score), "说明", null);
+                new BigDecimal(score), "说明", null, null);
         assertProblem(() -> service.create(ACTOR, input), HttpStatus.UNPROCESSABLE_ENTITY, "VALIDATION_FAILED");
         verifyNoInteractions(mapper, audit);
     }
@@ -90,7 +94,7 @@ class PerformanceAdjustmentServiceTest {
         var saved = mock(AdjustmentRow.class);
         when(mapper.get(eq(RECORD), any(), any(), eq(TODAY))).thenReturn(Optional.of(saved));
 
-        assertThat(service.create(ACTOR, write(ModuleType.ISSUE, BUSINESS, RECIPIENT, null))).isSameAs(saved);
+        assertThat(service.create(ACTOR, write(ModuleType.ISSUE, BUSINESS, RECIPIENT, null)).row()).isSameAs(saved);
         var argument = ArgumentCaptor.forClass(AdjustmentWrite.class);
         verify(mapper).insert(argument.capture(), eq(ACTOR.id()), eq(TODAY), eq(NOW));
         assertThat(argument.getValue().assessmentMonth()).isEqualTo("202611");
@@ -157,13 +161,17 @@ class PerformanceAdjustmentServiceTest {
         when(mapper.lock(RECORD)).thenReturn(Optional.of(new LockedAdjustment(RECIPIENT, 3)));
         when(mapper.deleteWithVersion(RECORD, 3)).thenReturn(1);
 
-        var read = service.get(ACTOR, RECORD);
+        var read = service.get(ACTOR, RECORD).row();
         assertThat(read.moduleType()).isEqualTo(ModuleType.PRESALES_SUPPORT);
         assertThat(read.businessReadable()).isFalse();
         assertThat(read.businessName()).isNull();
         service.delete(ACTOR, RECORD, 3);
         verify(audit).record(ACTOR.id(), ADJUSTMENT_MODULE, RECORD, "DELETE");
-        verifyNoInteractions(access);
+        var target = new ObjectKey(TargetType.PERFORMANCE_ADJUSTMENT, RECORD);
+        var ordered = inOrder(access, files, mapper);
+        ordered.verify(access).requireNoCollaborationDependency(target);
+        ordered.verify(files).replace(ACTOR, target, Map.of(PERF_ADJUSTMENT_ATTACHMENT, List.of()));
+        ordered.verify(mapper).deleteWithVersion(RECORD, 3);
     }
 
     @Test
@@ -219,7 +227,7 @@ class PerformanceAdjustmentServiceTest {
     }
 
     private static AdjustmentWrite write(ModuleType module, Long business, long user, Long version) {
-        return new AdjustmentWrite("2026-11", module, business, user, new BigDecimal("2.00"), "验收说明", version);
+        return new AdjustmentWrite("2026-11", module, business, user, new BigDecimal("2.00"), "验收说明", version, null);
     }
 
     private static OwnerCandidate owner(long id) {

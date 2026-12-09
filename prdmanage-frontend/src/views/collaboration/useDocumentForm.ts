@@ -21,7 +21,7 @@ export function useDocumentForm() {
     try {
       const [options, selected] = await Promise.all([
         dictionaryApi.options('DOCUMENT_CATEGORY'),
-        fixed ? commentCenterApi.get(fixed.type, fixed.id) : Promise.resolve(undefined),
+        fixed ? commentCenterApi.get(fixed.type, fixed.id, 'DOCUMENT') : Promise.resolve(undefined),
       ])
       categories.value = options
       if (fixed && !selected) throw new Error('关联对象已失效或无权访问')

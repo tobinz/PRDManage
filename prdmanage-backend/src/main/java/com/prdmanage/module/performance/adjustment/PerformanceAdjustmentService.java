@@ -3,6 +3,7 @@ package com.prdmanage.module.performance.adjustment;
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.ADJUSTMENT_MODULE;
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.peopleScope;
 import static com.prdmanage.module.performance.adjustment.PerformanceAdjustmentTypes.*;
+import static com.prdmanage.module.file.UploadPurpose.PERF_ADJUSTMENT_ATTACHMENT;
 
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.BusinessClock;
@@ -11,6 +12,8 @@ import com.prdmanage.common.PageResult;
 import com.prdmanage.module.access.ObjectAccessService;
 import com.prdmanage.module.access.ObjectKey;
 import com.prdmanage.module.access.ObjectScopePolicy.SqlScope;
+import com.prdmanage.module.access.TargetType;
+import com.prdmanage.module.file.FileBindingService;
 import com.prdmanage.module.performance.PerformanceEvaluationRules.AssessmentPeriod;
 import com.prdmanage.module.performance.adjustment.PerformanceAdjustmentMapper.BusinessScopes;
 import com.prdmanage.module.performance.adjustment.PerformanceAdjustmentMapper.LockedAdjustment;
@@ -36,14 +39,16 @@ class PerformanceAdjustmentService {
     private final PerformanceAdjustmentMapper mapper;
     private final PermissionService permissions;
     private final ObjectAccessService access;
+    private final FileBindingService files;
     private final OperationAudit audit;
     private final BusinessClock clock;
 
     PerformanceAdjustmentService(PerformanceAdjustmentMapper mapper, PermissionService permissions,
-            ObjectAccessService access, OperationAudit audit, BusinessClock clock) {
+            ObjectAccessService access, FileBindingService files, OperationAudit audit, BusinessClock clock) {
         this.mapper = mapper;
         this.permissions = permissions;
         this.access = access;
+        this.files = files;
         this.audit = audit;
         this.clock = clock;
     }
@@ -56,7 +61,7 @@ class PerformanceAdjustmentService {
                 scope(actor), businessScopes(actor), today, page);
     }
 
-    public AdjustmentRow get(CurrentUser actor, long id) {
+    public AdjustmentDetail get(CurrentUser actor, long id) {
         return get(actor, id, scope(actor), clock.businessDate());
     }
 
@@ -71,7 +76,7 @@ class PerformanceAdjustmentService {
     }
 
     @Transactional
-    public AdjustmentRow create(CurrentUser actor, AdjustmentWrite input) {
+    public AdjustmentDetail create(CurrentUser actor, AdjustmentWrite input) {
         var today = clock.businessDate();
         var scope = scope(actor);
         var data = validate(actor, input, scope, today);
@@ -81,12 +86,13 @@ class PerformanceAdjustmentService {
         } catch (DuplicateKeyException failure) {
             throw duplicateOrOriginal(failure);
         }
+        replaceAttachments(actor, id, data.attachmentFileIds());
         audit.record(actor.id(), ADJUSTMENT_MODULE, id, "CREATE");
         return get(actor, id, scope, today);
     }
 
     @Transactional
-    public AdjustmentRow update(CurrentUser actor, long id, AdjustmentWrite input) {
+    public AdjustmentDetail update(CurrentUser actor, long id, AdjustmentWrite input) {
         var today = clock.businessDate();
         var scope = scope(actor);
         var current = lockInScope(id, scope);
@@ -97,6 +103,7 @@ class PerformanceAdjustmentService {
         } catch (DuplicateKeyException failure) {
             throw duplicateOrOriginal(failure);
         }
+        replaceAttachments(actor, id, data.attachmentFileIds());
         audit.record(actor.id(), ADJUSTMENT_MODULE, id, "UPDATE");
         return get(actor, id, scope, today);
     }
@@ -105,12 +112,26 @@ class PerformanceAdjustmentService {
     public void delete(CurrentUser actor, long id, long version) {
         var current = lockInScope(id, scope(actor));
         SystemChecks.version(current.version(), version);
+        access.requireNoCollaborationDependency(target(id));
+        replaceAttachments(actor, id, List.of());
         requireUpdated(mapper.deleteWithVersion(id, version));
         audit.record(actor.id(), ADJUSTMENT_MODULE, id, "DELETE");
     }
 
-    private AdjustmentRow get(CurrentUser actor, long id, SqlScope scope, LocalDate today) {
-        return mapper.get(id, scope, businessScopes(actor), today).orElseThrow(SystemChecks::notFound);
+    private AdjustmentDetail get(CurrentUser actor, long id, SqlScope scope, LocalDate today) {
+        return detail(mapper.get(id, scope, businessScopes(actor), today).orElseThrow(SystemChecks::notFound));
+    }
+
+    AdjustmentDetail detail(AdjustmentRow row) {
+        return new AdjustmentDetail(row, mapper.attachments(row.id()));
+    }
+
+    private void replaceAttachments(CurrentUser actor, long id, List<Long> ids) {
+        if (ids != null) files.replace(actor, target(id), Map.of(PERF_ADJUSTMENT_ATTACHMENT, ids));
+    }
+
+    private static ObjectKey target(long id) {
+        return new ObjectKey(TargetType.PERFORMANCE_ADJUSTMENT, id);
     }
 
     private LockedAdjustment lockInScope(long id, SqlScope scope) {
@@ -129,7 +150,7 @@ class PerformanceAdjustmentService {
         var enabled = requirePersonInScope(input.userId(), scope);
         requireBusinessAndOwner(actor, input, enabled);
         return new AdjustmentWrite(month, input.moduleType(), input.businessId(), input.userId(), score,
-                description, input.version());
+                description, input.version(), input.attachmentFileIds());
     }
 
     private void requireBusinessAndOwner(CurrentUser actor, AdjustmentWrite input, boolean enabled) {

@@ -3,6 +3,7 @@ package com.prdmanage.module.rd;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
+import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -67,7 +68,7 @@ class RdTaskFilterExtensionTest {
         var service = new RdTaskService(mapper, null, null, access, null, null, null, null, clock,
                 new TransactionTemplate(), null, null, null, SUPER_OVERDUE_DAYS);
         export = new RdTaskExportAdapter(mapper, access, clock, SUPER_OVERDUE_DAYS);
-        mvc = MockMvcBuilders.standaloneSetup(new RdTaskController(service))
+        mvc = MockMvcBuilders.standaloneSetup(new RdTaskController(service, mock(RdTaskHistoricalDateService.class)))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(new ApiExceptionHandler(new ApiErrors(json)))
                 .addFilters(new RequestIds()).build();

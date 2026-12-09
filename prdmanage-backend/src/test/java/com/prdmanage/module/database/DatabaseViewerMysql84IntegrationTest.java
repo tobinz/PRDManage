@@ -48,7 +48,7 @@ class DatabaseViewerMysql84IntegrationTest {
     }
 
     private static void assertSchemaAndRows(JdbcTemplate jdbc, DatabaseSchemaService schema, DatabaseRowQueryService rows) {
-        assertThat(schema.listTables(null, null).tableCount()).isEqualTo(60);
+        assertThat(schema.listTables(null, null).tableCount()).isEqualTo(61);
         var issue = schema.getTableSchema("t_issue");
         assertThat(issue.columns()).filteredOn(column -> column.columnName().equals("status")).singleElement()
                 .satisfies(column -> assertThat(column.collationName()).isEqualTo("ascii_bin"));
@@ -58,6 +58,14 @@ class DatabaseViewerMysql84IntegrationTest {
         assertThat(schema.getTableSchema("t_document").constraints()).anyMatch(constraint ->
                 constraint.constraintName().equals("ck_document_object") && constraint.detail().contains("target_type"));
         assertRdImportSchema(schema);
+        var attachments = schema.getTableSchema("t_performance_adjustment_attachment");
+        assertThat(attachments.columns()).hasSize(3).allSatisfy(column ->
+                assertThat(column.description()).containsPattern("[\\p{IsHan}]"));
+        assertThat(attachments.columns()).filteredOn(column -> column.foreignKeyTarget() != null && !column.foreignKeyTarget().isBlank())
+                .extracting(DatabaseTypes.ColumnDetail::foreignKeyTarget)
+                .containsExactlyInAnyOrder("t_performance_adjustment.id", "t_file.id");
+        assertThat(attachments.indexes()).anyMatch(index ->
+                index.indexName().equals("uq_perf_adj_attachment_file") && !index.nonUnique());
         var adjustment = schema.getTableSchema("t_performance_adjustment");
         assertThat(adjustment.columns()).hasSize(13).allSatisfy(column ->
                 assertThat(column.description()).containsPattern("[\\p{IsHan}]"));
@@ -112,7 +120,7 @@ class DatabaseViewerMysql84IntegrationTest {
         assertThat(snapshot.workload()).hasNoNullFieldsOrProperties();
         assertThat(snapshot.innodb()).hasNoNullFieldsOrProperties();
         assertThat(snapshot.storageSummary()).hasNoNullFieldsOrProperties();
-        assertThat(snapshot.storageSummary().tableCount()).isEqualTo(60);
+        assertThat(snapshot.storageSummary().tableCount()).isEqualTo(61);
         System.out.printf("MySQL %s status captured at %s: %d tables, Hikari available, connections %d/%d, "
                         + "aborted %d/%d, buffer usage %s%%, hit %s%%%n",
                 snapshot.mysqlVersion(), snapshot.capturedAt(), snapshot.storageSummary().tableCount(),

@@ -101,7 +101,8 @@ class PerformanceAdjustmentWizardService {
         var existing = adjustments.findTuple(key, access.businessScopes(actor), today);
         var deduction = existing.map(AdjustmentRow::performanceDeduction).orElseGet(() -> deduction(key, period));
         return new AdjustmentLookup(period.month(), module, key.userId(), person.userName(), person.userNo(),
-                key.businessId(), business.businessNo(), business.businessName(), deduction, existing.orElse(null));
+                key.businessId(), business.businessNo(), business.businessName(), deduction,
+                existing.map(access::detail).orElse(null));
     }
 
     private BigDecimal deduction(AdjustmentKey key, AssessmentPeriod period) {

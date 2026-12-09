@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { commentCenterApi, type CollaborationGroup, type CollaborationTarget } from '../../api/commentCenter'
+import { commentCenterApi, type CollaborationGroup, type CollaborationPurpose, type CollaborationTarget } from '../../api/commentCenter'
 import type { CommentTarget } from '../../api/comment'
 import { describeError } from '../../composables/useFormFeedback'
 import { targetKey, typeLabels } from './presentation'
 
-const props = defineProps<{ id: string; group?: CollaborationGroup; type?: CommentTarget; allowEmpty?: boolean; disabled?: boolean }>()
+const props = defineProps<{ id: string; group?: CollaborationGroup; purpose?: CollaborationPurpose; type?: CommentTarget; allowEmpty?: boolean; disabled?: boolean }>()
 const model = defineModel<CollaborationTarget | null>({ required: true })
 const search = ref('')
 const rows = ref<CollaborationTarget[]>([])
@@ -24,7 +24,7 @@ async function load(more = false) {
   const nextPage = more ? page.value + 1 : 1
   try {
     const result = await commentCenterApi.list({
-      objectType: props.group, targetType: props.type, q: search.value.trim() || undefined, pageNum: nextPage, pageSize: 20,
+      objectType: props.group, targetType: props.type, purpose: props.purpose, q: search.value.trim() || undefined, pageNum: nextPage, pageSize: 20,
     })
     if (request !== sequence) return
     rows.value = more ? [...rows.value, ...result.items] : result.items
@@ -42,7 +42,7 @@ function choose(event: Event) {
   model.value = options.value.find(row => targetKey(row) === key) ?? null
 }
 
-watch([() => props.type, () => props.group], () => {
+watch([() => props.type, () => props.group, () => props.purpose], () => {
   rows.value = []
   void load()
 }, { immediate: true })

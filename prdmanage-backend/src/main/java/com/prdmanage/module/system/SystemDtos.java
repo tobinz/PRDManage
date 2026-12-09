@@ -79,7 +79,7 @@ public final class SystemDtos {
     }
 
     public record PersonProfile(long id, String userNo, String displayName, String departmentName,
-                                String jobTitle, String phone, String email, String status,
+                                String jobTitle, String phone, String email, String status, String employmentStatus,
                                 LocalDate businessDate, LocalDate monthStart, LocalDate yearStart, int superOverdueDays,
                                 WorkStats issues, WorkStats presales, WorkStats rdTasks) {
     }

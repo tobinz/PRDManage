@@ -100,6 +100,22 @@ class PerformanceAdjustmentMapper {
                 .param("id", id).params(people.parameters()).query(PerformanceAdjustmentMapper::readRow).optional();
     }
 
+    List<Attachment> attachments(long id) {
+        return jdbc.sql("""
+                SELECT rel.file_id,f.original_name,f.media_type,f.size_bytes,f.upload_purpose AS purpose
+                FROM t_performance_adjustment_attachment rel JOIN t_file f ON f.id=rel.file_id
+                WHERE rel.adjustment_id=:id AND f.state='BOUND' ORDER BY rel.file_id
+                """).param("id", id).query(Attachment.class).list();
+    }
+
+    Optional<String> targetName(long id, boolean share) {
+        String sql = """
+                SELECT CONCAT(INSERT(a.assessment_month,5,0,'-'),' · ',u.display_name)
+                FROM t_performance_adjustment a JOIN t_user u ON u.id=a.user_id WHERE a.id=:id
+                """;
+        return jdbc.sql(sql + (share ? " FOR SHARE OF a" : "")).param("id", id).query(String.class).optional();
+    }
+
     List<AdjustmentRow> userMonthRows(String month, long userId, BusinessScopes business, LocalDate today,
                                       SystemChecks.Page page) {
         return read(JOINS + " WHERE " + MONTH_PERSON + ROW_ORDER + " LIMIT :size OFFSET :offset", business, today)

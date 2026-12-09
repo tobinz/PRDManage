@@ -31,8 +31,9 @@ class PerformanceExportAdapter implements ExportAdapter {
         var query = request.filters();
         String month = text(query, "month", 7);
         String search = text(query, "q", 120);
-        boolean includeInactive = includeInactive(query);
-        var rows = service.export(actor, month, search, includeInactive, offset, limit).stream()
+        boolean includeInactive = flag(query, "includeInactive");
+        boolean includeDeparted = flag(query, "includeDeparted");
+        var rows = service.export(actor, month, search, includeInactive, includeDeparted, offset, limit).stream()
                 .map(PerformanceExportAdapter::cells).toList();
         return new ExportRows(HEADERS, rows);
     }
@@ -53,10 +54,10 @@ class PerformanceExportAdapter implements ExportAdapter {
         return value.asText();
     }
 
-    private static boolean includeInactive(JsonNode query) {
-        var value = query == null ? null : query.get("includeInactive");
+    private static boolean flag(JsonNode query, String name) {
+        var value = query == null ? null : query.get(name);
         if (value == null || value.isNull()) return false;
-        if (!value.isBoolean()) throw SystemChecks.field("includeInactive", "导出筛选参数无效");
+        if (!value.isBoolean()) throw SystemChecks.field(name, "导出筛选参数无效");
         return value.asBoolean();
     }
 }

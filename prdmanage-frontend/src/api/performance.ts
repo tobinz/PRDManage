@@ -18,15 +18,46 @@ export const performanceMetrics = {
 export type PerformanceMetric = keyof typeof performanceMetrics
 type CountField = typeof performanceMetrics[PerformanceMetric]['key']
 
-export interface PerformanceRow extends Record<CountField, number> {
+export interface PerformancePerson {
   userId: EntityId
   userNo: string
   displayName: string
   departmentName: string
   status: 'ACTIVE' | 'DISABLED'
+  employmentStatus: 'IN_SERVICE' | 'LEFT'
+}
+
+export interface PerformanceTaskRow extends PerformancePerson, Record<Exclude<CountField, 'appliedCount' | 'carriedOverCount'>, number> {
   score: number
   adjustmentScore: number
   finalScore: number
+}
+
+export interface PerformanceRow extends PerformanceTaskRow, Record<'appliedCount' | 'carriedOverCount', number> {}
+
+export interface PerformancePeopleFilter {
+  includeInactive?: boolean
+  includeDeparted?: boolean
+}
+
+export type PerformanceDimension = 'ISSUE' | 'TASK' | 'TOTAL'
+
+export interface PerformanceAnalysisQuery extends PerformancePeopleFilter {
+  month: string
+  dimension?: PerformanceDimension
+  trendUserIds?: EntityId[]
+  compareUserId?: EntityId
+}
+
+interface PerformancePoint { month: string; score: number }
+
+export interface PerformanceAnalysis {
+  dimension: PerformanceDimension
+  statEndDate: string
+  futureMonth: boolean
+  trendMonths: string[]
+  trends: { person: PerformancePerson; points: PerformancePoint[] }[]
+  comparison: { person: PerformancePerson; current: PerformancePoint[]; previous: PerformancePoint[] } | null
 }
 
 export interface PerformanceIssue {
@@ -82,15 +113,23 @@ export interface ScoreDetail {
   penalties: PerformancePenalty[]
 }
 
-interface PerformanceQuery extends PageQuery {
+interface PerformanceQuery extends PageQuery, PerformancePeopleFilter {
   month: string
   q?: string
-  includeInactive?: boolean
 }
 
 export const performanceApi = {
   list: (params: PerformanceQuery) => request<Page<PerformanceRow> & { month: string }>({
     url: '/performance', params,
+  }),
+  tasks: (params: PerformanceQuery) => request<Page<PerformanceTaskRow> & { month: string }>({
+    url: '/performance/tasks', params,
+  }),
+  people: (params: PageQuery & PerformancePeopleFilter & { q?: string }) => request<Page<PerformancePerson>>({
+    url: '/performance/people', params,
+  }),
+  analysis: (params: PerformanceAnalysisQuery) => request<PerformanceAnalysis>({
+    url: '/performance/analysis', params, paramsSerializer: { indexes: null },
   }),
   scoreDetail: (userId: EntityId, month: string) => request<ScoreDetail>({
     url: `/performance/users/${userId}/score-detail`, params: { month },

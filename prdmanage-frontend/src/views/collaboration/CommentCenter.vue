@@ -88,7 +88,9 @@ function select(row: CollaborationTarget) {
             <p class="muted">{{ typeLabels[active.targetType] }}{{ active.number ? ' · ' + active.number : '' }}</p>
           </div>
           <RouterLink class="button"
-            :to="{ path: objectPath(active.targetType, active.targetId), query: { tab: 'comments', from: route.fullPath } }">查看关联对象</RouterLink>
+            :to="{ path: objectPath(active.targetType, active.targetId), query: {
+              tab: 'comments', commentId: anchor, from: route.fullPath,
+            } }">查看关联对象</RouterLink>
         </section>
         <CommentPanel :key="targetKey(active)" :target="active.targetType" :target-id="active.targetId"
           :read-only="active.readOnly" :anchor-id="anchor" />

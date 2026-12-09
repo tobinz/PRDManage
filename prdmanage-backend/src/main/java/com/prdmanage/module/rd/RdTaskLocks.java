@@ -1,6 +1,7 @@
 package com.prdmanage.module.rd;
 
 import com.prdmanage.module.rd.RdProjectLocks.ProjectState;
+import com.prdmanage.module.rd.RdTaskHistoricalDateMapper.LockedDate;
 import com.prdmanage.module.rd.RdTaskMapper.LockedTask;
 import java.time.LocalDate;
 import java.util.Arrays;
@@ -8,6 +9,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 
@@ -16,11 +18,13 @@ class RdTaskLocks {
     private final RdProjectLocks projects;
     private final RdTaskPackageMapper packages;
     private final RdTaskMapper tasks;
+    private final RdTaskHistoricalDateMapper dates;
 
-    RdTaskLocks(RdProjectLocks projects, RdTaskPackageMapper packages, RdTaskMapper tasks) {
+    RdTaskLocks(RdProjectLocks projects, RdTaskPackageMapper packages, RdTaskMapper tasks, RdTaskHistoricalDateMapper dates) {
         this.projects = projects;
         this.packages = packages;
         this.tasks = tasks;
+        this.dates = dates;
     }
 
     void guardProjectTree() {
@@ -46,6 +50,10 @@ class RdTaskLocks {
             throw RdChecks.versionConflict();
         }
         return task;
+    }
+
+    Optional<LockedDate> historicalDate(long id) {
+        return dates.lock(id);
     }
 
     LocalDate packages(long projectId, Long oldId, Long newId) {

@@ -20,6 +20,7 @@ import { dateFrom } from '../issue/presentation'
 import RdProjectSelect from './RdProjectSelect.vue'
 import TaskPredecessors from './TaskPredecessors.vue'
 import TaskStatsBanner from './TaskStatsBanner.vue'
+import TaskHistoricalDateDialog from './TaskHistoricalDateDialog.vue'
 import { COMPLETED_TASK_STATUSES, UNCOMPLETED_TASK_STATUSES, idFrom, parseTaskStatuses, taskListSorts,
   taskStatuses, taskStatusFilterChoices } from './presentation'
 import { useSessionStore } from '../../stores/session'
@@ -93,6 +94,7 @@ const activeStat = computed(() => {
     .every(([name, value]) => state.filters[name as keyof typeof defaultFilters] === value))
 })
 const exportOpen = ref(false)
+const historicalDateOpen = ref(false)
 const personDrawerOpen = ref(false)
 const selectedPersonId = ref<EntityId | null>(null)
 const checked = ref(new Set<EntityId>())
@@ -215,6 +217,7 @@ function refresh() {
       <button v-if="canDelete" class="button" type="button" :disabled="!selected.length || busy || loading"
         @click="confirmDelete('batch', selected)">删除{{ selected.length ? `（${selected.length}）` : '' }}</button>
       <button v-if="session.can('RD_TASK', 'EXPORT')" class="button" type="button" @click="exportOpen = true">导出任务</button>
+      <button v-if="session.user?.systemAdmin" class="button" type="button" @click="historicalDateOpen = true">历史数据更新</button>
     </template>
     <table>
       <thead><tr>
@@ -267,6 +270,7 @@ function refresh() {
   <PersonDetailDrawer v-model="personDrawerOpen" :user-id="selectedPersonId" :from="route.fullPath" />
   <ExportDialog v-model="exportOpen" resource="tasks" :filters="{ ...filters }"
     :sort="state.sort || undefined" :page-num="state.pageNum" :page-size="state.pageSize" />
+  <TaskHistoricalDateDialog v-if="session.user?.systemAdmin" v-model="historicalDateOpen" @completed="refresh" />
 </template>
 <style scoped>
 .task-check { width: 36px; text-align: center; }

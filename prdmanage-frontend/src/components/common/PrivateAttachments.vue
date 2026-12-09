@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import ModalPanel from './ModalPanel.vue'
 import { fileApi, MAX_ATTACHMENT_BYTES, type PrivateFile, type UploadPurpose } from '../../api/file'
 import { downloadBlob } from '../../utils/blob'
 import { describeError, useFormFeedback } from '../../composables/useFormFeedback'
 
 const props = defineProps<{ purpose: UploadPurpose; readonly?: boolean }>()
+const adjustment = computed(() => props.purpose === 'PERF_ADJUSTMENT_ATTACHMENT')
+const accepted = '.pdf,.doc,.docx,.png,.jpg,.jpeg,.webp'
+const imageTypes = ['image/png', 'image/jpeg', 'image/webp']
 const files = defineModel<PrivateFile[]>({ required: true })
 const emit = defineEmits<{ busy: [boolean] }>()
 const { pending, failure, submit } = useFormFeedback()
 const image = ref('')
 const previewName = ref('')
 const previewOpen = ref(false)
+let active = true
 let previewRequest: AbortController | undefined
 
 function closePreview() {
@@ -20,7 +24,7 @@ function closePreview() {
   if (image.value) URL.revokeObjectURL(image.value)
   image.value = ''
 }
-onBeforeUnmount(closePreview)
+onBeforeUnmount(() => { active = false; closePreview() })
 watch(pending, value => emit('busy', value))
 watch(previewOpen, value => { if (!value) closePreview() })
 
@@ -31,7 +35,8 @@ function upload(event: Event) {
   if (!selected) return
   return submit(async () => {
     if (selected.size > MAX_ATTACHMENT_BYTES) throw new Error('单个附件最多 50 MiB')
-    files.value = [...files.value, await fileApi.upload(selected, props.purpose)]
+    const file = await fileApi.upload(selected, props.purpose)
+    if (active) files.value = [...files.value, file]
   })
 }
 async function preview(file: PrivateFile) {
@@ -55,16 +60,22 @@ function download(file: PrivateFile) {
 <template>
   <section>
     <div v-if="!readonly" class="form-field">
-      <label class="file-input">上传附件 <input type="file" :disabled="pending" @change="upload" /></label>
-      <span class="muted">单个附件最多 50 MiB</span>
+      <label class="file-input">上传附件
+        <input type="file" :disabled="pending" :accept="adjustment ? accepted : undefined" @change="upload" />
+      </label>
+      <span class="muted"><template v-if="adjustment">支持 PDF、Word 和图片。</template>单个附件最多 50 MiB</span>
     </div>
+    <p v-if="adjustment && files.some(file => !imageTypes.includes(file.mediaType))" class="muted">
+      PDF、Word 下载后请用本机 WPS 打开。
+    </p>
     <ul v-if="files.length" class="attachment-list">
       <li v-for="file in files" :key="file.fileId">
         <span>{{ file.originalName }}</span>
         <div class="actions">
-          <button v-if="['image/png', 'image/jpeg', 'image/webp'].includes(file.mediaType)" type="button"
+          <button v-if="imageTypes.includes(file.mediaType)" type="button"
             class="text-button" @click="preview(file)">预览</button>
-          <button v-if="!file.expiresAt" type="button" class="text-button" :disabled="pending" @click="download(file)">下载</button>
+          <button v-if="adjustment || !file.expiresAt" type="button" class="text-button" :disabled="pending"
+            @click="download(file)">{{ adjustment && !imageTypes.includes(file.mediaType) ? '下载原件' : '下载' }}</button>
           <button v-if="!readonly" type="button" class="text-button danger" :disabled="pending"
             @click="files = files.filter(item => item.fileId !== file.fileId)">移除</button>
         </div>

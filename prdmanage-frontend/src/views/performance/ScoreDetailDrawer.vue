@@ -116,6 +116,7 @@ onMounted(load)
         </section>
         <section class="score-records">
           <h3>当月绩效调整记录</h3>
+          <p class="muted">本维度计入需求与 BUG、售前技术支持及其他调整。研发项目调整计入研发任务考核。</p>
           <p v-if="detail.adjustmentCount === 0" class="muted">暂无绩效调整记录</p>
           <p v-else-if="!detail.adjustmentsVisible" class="muted">
             当月共有 {{ detail.adjustmentCount }} 笔绩效调整已计入汇总，当前账号无该人员绩效调整明细查看权限

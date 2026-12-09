@@ -90,6 +90,9 @@ class SecurityAuditService {
                 if ("EXPORT_REQUESTED".equals(row.action())) projectExport(data, source);
             }
             case "RD_PROJECT" -> projectRd(data, source, row.action());
+            case "RD_TASK" -> {
+                if ("HISTORICAL_DATE".equals(row.action())) projectHistoricalDates(data, source);
+            }
             default -> {
                 if (FAILURE_TARGETS.contains(row.targetType()) && "FAILURE_EXPORT_REQUESTED".equals(row.action())) {
                     text(data, source, "format", "XLSX"::equals);

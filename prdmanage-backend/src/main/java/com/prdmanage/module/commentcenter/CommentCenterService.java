@@ -4,6 +4,7 @@ import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.PageResult;
 import com.prdmanage.module.access.CollaborationPage;
 import com.prdmanage.module.access.CollaborationTargets;
+import com.prdmanage.module.access.CollaborationTargets.Purpose;
 import com.prdmanage.module.access.TargetType;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
@@ -22,8 +23,8 @@ class CommentCenterService {
 
     @Transactional(readOnly = true)
     public PageResult<Target> targets(CurrentUser actor, String q, String objectType, TargetType targetType,
-                                      Long targetId, CollaborationPage page) {
-        var selection = targets.select(actor, objectType, targetType, targetId, q);
+                                      Long targetId, Purpose purpose, CollaborationPage page) {
+        var selection = targets.select(actor, objectType, targetType, targetId, q, purpose);
         int count = jdbc.sql(selection.cte() + "SELECT COUNT(*) FROM visible_targets").params(selection.parameters())
                 .query(Integer.class).single();
         var rows = jdbc.sql(selection.cte() + """

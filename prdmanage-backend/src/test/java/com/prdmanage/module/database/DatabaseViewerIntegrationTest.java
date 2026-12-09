@@ -209,7 +209,7 @@ class DatabaseViewerIntegrationTest {
     void coversAllTablesAndColumnsWithChineseDescriptions() throws Exception {
         var tables = get("tables", adminToken, 200);
         assertThat(tables.path("databaseName").asText()).isEqualTo(SCHEMA);
-        assertThat(tables.path("tableCount").asInt()).isEqualTo(60);
+        assertThat(tables.path("tableCount").asInt()).isEqualTo(61);
         assertThat(tables.path("modules").size()).isEqualTo(9);
         assertThat(named(tables.path("items"), "tableName", "flyway_schema_history")).isNotNull();
         int covered = 0;
@@ -276,6 +276,20 @@ class DatabaseViewerIntegrationTest {
         assertThat(unique.path("nonUnique").booleanValue()).isFalse();
         assertThat(texts(unique.path("columns"), "columnName"))
                 .containsExactly("assessment_month", "module_type", "user_id", "business_key");
+    }
+
+    @Test
+    void returnsTheAdjustmentAttachmentRelationship() throws Exception {
+        var schema = get("tables/t_performance_adjustment_attachment/schema", adminToken, 200);
+        var columns = schema.path("columns");
+        assertThat(columns).hasSize(3);
+        assertThat(named(columns, "columnName", "adjustment_id").path("foreignKeyTarget").asText())
+                .isEqualTo("t_performance_adjustment.id");
+        assertThat(named(columns, "columnName", "file_id").path("foreignKeyTarget").asText())
+                .isEqualTo("t_file.id");
+        var unique = named(schema.path("indexes"), "indexName", "uq_perf_adj_attachment_file");
+        assertThat(unique.path("nonUnique").asBoolean()).isFalse();
+        assertThat(texts(unique.path("columns"), "columnName")).containsExactly("file_id");
     }
 
     @Test
@@ -408,7 +422,7 @@ class DatabaseViewerIntegrationTest {
         assertThat(connections.path("usagePercent").isNumber()).isTrue();
         assertThat(innodb.path("usagePercent").isNumber()).isTrue();
         assertThat(innodb.path("hitRatioPercent").isNumber()).isTrue();
-        assertThat(snapshot.path("storageSummary").path("tableCount").asInt()).isEqualTo(60);
+        assertThat(snapshot.path("storageSummary").path("tableCount").asInt()).isEqualTo(61);
         System.out.printf("MySQL %s status captured at %s: 60 tables, Hikari available, connections %s/%s, "
                         + "aborted %s/%s, buffer usage %s%%, hit %s%%%n",
                 snapshot.path("mysqlVersion").asText(), snapshot.path("capturedAt").asText(),

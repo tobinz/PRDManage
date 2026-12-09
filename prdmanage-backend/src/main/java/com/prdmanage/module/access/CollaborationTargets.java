@@ -24,7 +24,7 @@ public class CollaborationTargets {
             """;
     private static final String SELECT_TARGET = """
             SELECT '%s' AS target_type, source.id AS target_id, '%s' AS object_type,
-                   source.%s AS name, source.%s AS number, %s AS read_only,
+                   %s AS name, %s AS number, %s AS read_only,
                    CONCAT('%s/',source.id) AS detail_path, source.update_time
             FROM %s source %s WHERE (%s)
             """;
@@ -35,8 +35,13 @@ public class CollaborationTargets {
         this.access = access;
     }
 
-    public Selection select(CurrentUser actor, String objectType, TargetType exactType, Long targetId, String keyword) {
-        var sources = Arrays.stream(Source.values()).filter(source -> source.matches(objectType, exactType)).toList();
+    public enum Purpose { COMMENT, DOCUMENT }
+
+    public Selection select(CurrentUser actor, String objectType, TargetType exactType, Long targetId, String keyword,
+                            Purpose purpose) {
+        var sources = Arrays.stream(Source.values())
+                .filter(source -> source.matches(objectType, exactType))
+                .filter(source -> purpose != Purpose.DOCUMENT || source.targetType().supportsDocuments()).toList();
         if (sources.isEmpty()) {
             throw invalid("objectType");
         }
@@ -52,19 +57,19 @@ public class CollaborationTargets {
     }
 
     private String branch(CurrentUser actor, Source source, Map<String, Object> parameters) {
-        var scope = access.scope(actor, TargetType.valueOf(source.name()), "source");
+        var scope = access.scope(actor, source.targetType(), "source");
         String predicate = scope.predicate();
         for (var entry : scope.parameters().entrySet()) {
             String key = "collaboration_" + source.name() + "_" + entry.getKey();
             predicate = predicate.replaceAll(":" + Pattern.quote(entry.getKey()) + "\\b", ":" + key);
             parameters.put(key, entry.getValue());
         }
-        String branch = SELECT_TARGET.formatted(source.name(), source.group, source.nameColumn, source.numberColumn,
+        String branch = SELECT_TARGET.formatted(source.name(), source.group, source.nameExpression(), source.numberExpression(),
                 source.archived, source.path, source.table, source.joins, predicate);
         if (parameters.containsKey("collaborationId")) branch += " AND source.id=:collaborationId";
         if (parameters.containsKey("collaborationKeyword")) {
-            branch += " AND (source.%s LIKE :collaborationKeyword ESCAPE '!' OR source.%s LIKE :collaborationKeyword ESCAPE '!')"
-                    .formatted(source.nameColumn, source.numberColumn);
+            branch += " AND (%s LIKE :collaborationKeyword ESCAPE '!' OR %s LIKE :collaborationKeyword ESCAPE '!')"
+                    .formatted(source.nameExpression(), source.numberExpression());
         }
         return branch;
     }
@@ -101,7 +106,9 @@ public class CollaborationTargets {
         PRESALES_SUPPORT("PRESALES_SUPPORT", "t_presales_support", "title", "support_no", "/presales-supports", "", "FALSE"),
         HARDWARE_PRODUCT("PRODUCT", "t_product", "name", "product_no", "/products/hardware", "", "FALSE"),
         SOFTWARE_PRODUCT("PRODUCT", "t_software_product", "name", "product_no", "/software-products", "", "FALSE"),
-        DEVICE_MODEL("DEVICE_MODEL", "t_device_model", "name", "model_no", "/device-models", "", "FALSE");
+        DEVICE_MODEL("DEVICE_MODEL", "t_device_model", "name", "model_no", "/device-models", "", "FALSE"),
+        PERFORMANCE_ADJUSTMENT("PERFORMANCE_ADJUSTMENT", "t_performance_adjustment", null, null,
+                "/performance-adjustments", "JOIN t_user adj_user ON adj_user.id=source.user_id", "FALSE");
 
         private final String group;
         private final String table;
@@ -125,6 +132,20 @@ public class CollaborationTargets {
         boolean matches(String objectType, TargetType exact) {
             return (exact == null || exact.name().equals(name()))
                     && (objectType == null || objectType.isBlank() || name().equals(objectType) || group.equals(objectType));
+        }
+
+        TargetType targetType() {
+            return TargetType.valueOf(name());
+        }
+
+        String nameExpression() {
+            return this == PERFORMANCE_ADJUSTMENT
+                    ? "CONCAT(INSERT(source.assessment_month,5,0,'-'),' · ',adj_user.display_name)"
+                    : "source." + nameColumn;
+        }
+
+        String numberExpression() {
+            return this == PERFORMANCE_ADJUSTMENT ? "CAST(source.id AS CHAR)" : "source." + numberColumn;
         }
     }
 }

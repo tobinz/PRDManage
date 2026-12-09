@@ -46,7 +46,8 @@ class FileReadService {
             access.requireReadable(actor, owner);
             return;
         }
-        if (actor == null || !preview || file.state() != FileState.TEMP || file.uploadedBy() != actor.id()
+        boolean temporaryRead = preview || file.purpose() == UploadPurpose.PERF_ADJUSTMENT_ATTACHMENT;
+        if (actor == null || !temporaryRead || file.state() != FileState.TEMP || file.uploadedBy() != actor.id()
                 || file.expiresAt() == null || !clock.utcDateTime().isBefore(file.expiresAt())) {
             throw FileErrors.notFound();
         }

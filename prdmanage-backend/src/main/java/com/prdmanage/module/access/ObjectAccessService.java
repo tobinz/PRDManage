@@ -60,7 +60,12 @@ public class ObjectAccessService {
         if (!policy.mayRead(actor, target)) {
             throw notFound();
         }
-        return adapter(target.targetType()).find(target.targetId(), lock).orElseThrow(ObjectAccessService::notFound);
+        var object = adapter(target.targetType()).find(target.targetId(), lock).orElseThrow(ObjectAccessService::notFound);
+        if (lock == ObjectAccessAdapter.Lock.SHARE && target.targetType() == TargetType.PERFORMANCE_ADJUSTMENT
+                && !policy.mayRead(actor, target)) {
+            throw notFound();
+        }
+        return object;
     }
 
     private ObjectAccessAdapter adapter(TargetType type) {

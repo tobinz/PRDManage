@@ -21,14 +21,16 @@ class FileUploadService {
     private final FileMapper files;
     private final FileSettings settings;
     private final PrivateFileStorage storage;
+    private final AdjustmentAttachmentFormat adjustmentFormats;
     private final BusinessClock clock;
     private final TransactionTemplate transaction;
 
     FileUploadService(FileMapper files, FileSettings settings, PrivateFileStorage storage, BusinessClock clock,
-                      TransactionTemplate transaction) {
+                      TransactionTemplate transaction, AdjustmentAttachmentFormat adjustmentFormats) {
         this.files = files;
         this.settings = settings;
         this.storage = storage;
+        this.adjustmentFormats = adjustmentFormats;
         this.clock = clock;
         this.transaction = transaction;
     }
@@ -39,7 +41,10 @@ class FileUploadService {
         LocalDateTime now = clock.utcDateTime();
         long id = files.create(key, name, purpose, actor.id(), now, now.plus(settings.uploadLease));
         try {
-            Content content = receive(part, id, key, purpose);
+            Content content = receive(part, id, key, purpose, name);
+            if (purpose == UploadPurpose.PERF_ADJUSTMENT_ATTACHMENT) {
+                storage.checkStage(key, staged -> adjustmentFormats.verify(staged, content.type()));
+            }
             LocalDateTime expires = finish(id, content);
             return new Upload(id, name, content.type(), content.size(), expires);
         } catch (IOException failure) {
@@ -51,7 +56,8 @@ class FileUploadService {
         }
     }
 
-    private Content receive(MultipartFile part, long id, String key, UploadPurpose purpose) throws IOException {
+    private Content receive(MultipartFile part, long id, String key, UploadPurpose purpose, String name)
+            throws IOException {
         try (InputStream input = part.getInputStream()) {
             byte[] header = input.readNBytes(16_384);
             if (header.length == 0) {
@@ -60,6 +66,9 @@ class FileUploadService {
             String type = FileMedia.detect(header);
             if (purpose.imageRequired() && !FileMedia.previewable(type)) {
                 throw FileErrors.invalidFormat();
+            }
+            if (purpose == UploadPurpose.PERF_ADJUSTMENT_ATTACHMENT) {
+                type = AdjustmentAttachmentFormat.mediaType(name, type);
             }
             try (OutputStream output = openStage(id, key)) {
                 output.write(header);

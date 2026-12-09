@@ -4,6 +4,7 @@ import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.PageResult;
 import com.prdmanage.common.Result;
 import com.prdmanage.module.access.CollaborationPage;
+import com.prdmanage.module.access.CollaborationTargets.Purpose;
 import com.prdmanage.module.access.TargetType;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -28,7 +29,9 @@ class CommentCenterController {
             @RequestParam(required = false) @Size(max = 200) String q,
             @RequestParam(required = false) String objectType, @RequestParam(required = false) TargetType targetType,
             @RequestParam(required = false) @Positive Long targetId,
+            @RequestParam(defaultValue = "COMMENT") Purpose purpose,
             @RequestParam(defaultValue = "1") int pageNum, @RequestParam(defaultValue = "10") int pageSize) {
-        return Result.ok(center.targets(actor, q, objectType, targetType, targetId, new CollaborationPage(pageNum, pageSize)));
+        return Result.ok(center.targets(actor, q, objectType, targetType, targetId, purpose,
+                new CollaborationPage(pageNum, pageSize)));
     }
 }

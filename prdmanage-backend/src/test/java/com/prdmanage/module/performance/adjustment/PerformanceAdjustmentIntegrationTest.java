@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.prdmanage.common.BusinessClock;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -56,6 +57,7 @@ class PerformanceAdjustmentIntegrationTest {
     private static final long DEPT_A = 9_201_111;
     private static final long DEPT_B = 9_201_112;
     private static final long EDITOR_ROLE = 9_201_121;
+    private static final long COMMENTER_ROLE = 9_201_122;
     private static final long MULTI_OWNER = 9_007_199_254_751_131L;
     private static final long FUTURE_ACTUAL = 9_007_199_254_751_132L;
     private static final long SUPPORT = 9_201_141;
@@ -72,6 +74,7 @@ class PerformanceAdjustmentIntegrationTest {
     private String administrator;
     private String engineer;
     private String editor;
+    private String commenter;
 
     @DynamicPropertySource
     static void verifyIsolation(DynamicPropertyRegistry registry) {
@@ -114,6 +117,7 @@ class PerformanceAdjustmentIntegrationTest {
         administrator = login("adjustment-it-admin", password);
         engineer = login("adjustment-it-engineer", password);
         editor = login("adjustment-it-editor", password);
+        commenter = login("adjustment-it-external", password);
     }
 
     @Test
@@ -286,7 +290,9 @@ class PerformanceAdjustmentIntegrationTest {
         assertThat(month.path("mode").textValue()).isEqualTo("CURRENT_MONTH");
         assertAmount(month, "totalScore", "1.5");
         assertThat(month.path("hiddenCount").intValue()).isZero();
-        assertThat(month.path("items").get(0)).isEqualTo(internal);
+        var lightweight = ((ObjectNode) internal).deepCopy();
+        assertThat(lightweight.remove("attachments")).isEmpty();
+        assertThat(month.path("items").get(0)).isEqualTo(lightweight);
         assertError("GET", current + EXTERNAL, editor, null, 403, "OPERATION_FORBIDDEN");
 
         var lookup = API + "/lookup?assessmentMonth=2026-11&moduleType=ISSUE&businessId=" + MULTI_OWNER + "&userId=";
@@ -297,6 +303,143 @@ class PerformanceAdjustmentIntegrationTest {
         assertError("GET", candidatePath("ISSUE", "OVERDUE", EXTERNAL, 1), editor, null, 403, "OPERATION_FORBIDDEN");
         assertError("GET", API + "/user-month?assessmentMonth=202611&userId=" + EXTERNAL,
                 editor, null, 403, "OPERATION_FORBIDDEN");
+    }
+
+    @Test
+    void commentsAndTargetsUseTheAdjustmentRecipientScope() throws Exception {
+        var internal = create(administrator, "202611", "OTHER", null, ENGINEER, "2.0");
+        var outside = create(administrator, "202611", "OTHER", null, EXTERNAL, "1.0");
+        String comments = path(internal) + "/comments";
+        var publish = comment(null, ADMIN);
+        var first = data("POST", comments, editor, publish, 200);
+        assertThat(data("POST", comments, editor, publish, 200).path("id")).isEqualTo(first.path("id"));
+        var reply = data("POST", comments, administrator, comment(first.path("id").asText(), EDITOR), 200);
+        var anchor = data("GET", comments + "/" + reply.path("id").asText() + "/anchor", editor, null, 200);
+        assertThat(anchor.path("comment").path("id")).isEqualTo(reply.path("id"));
+        assertThat(anchor.path("ancestors").get(0).path("id")).isEqualTo(first.path("id"));
+        assertThat(data("GET", "/api/inbox", editor, null, 200).path("items")).anySatisfy(message -> {
+            assertThat(message.path("targetType").asText()).isEqualTo(MODULE);
+            assertThat(message.path("targetId")).isEqualTo(internal.path("id"));
+            assertThat(message.path("commentId")).isEqualTo(reply.path("id"));
+        });
+        assertError("GET", comments, commenter, null, 404, "RESOURCE_NOT_FOUND");
+        assertError("GET", path(outside) + "/comments", editor, null, 404, "RESOURCE_NOT_FOUND");
+        assertError("DELETE", versionedPath(internal), administrator, null, 409, "DEPENDENCY_EXISTS");
+        assertCollaborationScopes(internal);
+    }
+
+    private void assertCollaborationScopes(JsonNode internal) throws Exception {
+        String targets = "/api/comment-center/targets?objectType=" + MODULE;
+        var visible = data("GET", targets, editor, null, 200);
+        assertThat(visible.path("total").asInt()).isOne();
+        var candidate = visible.path("items").get(0);
+        assertThat(candidate.path("name").asText()).isEqualTo("2026-11 · adjustment-it-engineer");
+        assertThat(candidate.path("number")).isEqualTo(internal.path("id"));
+        assertThat(candidate.path("detailPath").asText()).isEqualTo(path(internal).substring(4));
+        assertThat(data("GET", targets, commenter, null, 200).path("total").asInt()).isZero();
+        assertError("GET", targets + "&purpose=DOCUMENT", administrator, null, 422, "VALIDATION_FAILED");
+        var documentTargets = data("GET", "/api/comment-center/targets?purpose=DOCUMENT", administrator, null, 200);
+        assertThat(documentTargets.path("items")).noneSatisfy(item ->
+                assertThat(item.path("targetType").asText()).isEqualTo(MODULE));
+        var document = Map.of("targetType", MODULE, "targetId", internal.path("id").asText(), "name", "不可绑定",
+                "categoryItemId", "1", "versionNo", "1", "fileId", "1", "clientRequestId", UUID.randomUUID().toString());
+        assertError("POST", "/api/documents", administrator, document, 422, "VALIDATION_FAILED");
+        var batch = data("POST", "/api/documents/batch", administrator, Map.of("items", List.of(document)), 200);
+        assertThat(batch.path("items").get(0).path("error").path("errorCode").asText()).isEqualTo("VALIDATION_FAILED");
+
+        jdbc.update("UPDATE t_role_data_scope SET scope_code='SELF' WHERE role_id=? AND module_code=?", EDITOR_ROLE, MODULE);
+        try {
+            var own = create(administrator, "202611", "OTHER", null, EDITOR, "1.0");
+            assertThat(data("GET", targets, editor, null, 200).path("items").get(0).path("targetId"))
+                    .isEqualTo(own.path("id"));
+            data("GET", path(own) + "/comments", editor, null, 200);
+            assertError("GET", path(internal) + "/comments", editor, null, 404, "RESOURCE_NOT_FOUND");
+        } finally {
+            jdbc.update("UPDATE t_role_data_scope SET scope_code='DEPT_ONLY' WHERE role_id=? AND module_code=?",
+                    EDITOR_ROLE, MODULE);
+        }
+    }
+
+    private static Map<String, Object> comment(String parent, long mentioned) {
+        var body = new HashMap<String, Object>(Map.of("clientRequestId", UUID.randomUUID().toString(), "body",
+                List.of(Map.of("type", "text", "text", "绩效调整讨论"),
+                        Map.of("type", "mention", "userId", Long.toString(mentioned)))));
+        if (parent != null) body.put("parentId", parent);
+        return body;
+    }
+
+    @Test
+    void attachmentsAreVersionedWithTheRecordAndUnboundOnDelete() throws Exception {
+        String owned = upload(administrator, "说明.pdf");
+        String removable = upload(administrator, "可移除.pdf");
+        String other = upload(commenter, "外部.pdf");
+        var input = write("202611", "OTHER", null, ENGINEER, "2.0", null);
+        input.put("attachmentFileIds", List.of(owned));
+        var created = data("POST", API, administrator, input, 200);
+        assertAttachment(created, owned);
+        assertThat(content(editor, owned)).isEqualTo(200);
+        assertThat(content(commenter, owned)).isEqualTo(404);
+        assertThat(content(administrator, other)).isEqualTo(404);
+        assertOutsideBoundAttachment(removable);
+        var endpoint = API + "/lookup?assessmentMonth=202611&moduleType=OTHER&userId=" + ENGINEER;
+        var snapshot = data("GET", endpoint, editor, null, 200).path("existing");
+        assertThat(snapshot).isEqualTo(created);
+
+        var change = write("202611", "OTHER", null, ENGINEER, "3.0", "0");
+        change.put("attachmentFileIds", List.of(owned, other));
+        assertError("PUT", path(created), administrator, change, 422, "INVALID_FILE_BINDING");
+        assertThat(data("GET", path(created), administrator, null, 200)).isEqualTo(snapshot);
+        change.remove("attachmentFileIds");
+        var updated = data("PUT", path(created), administrator, change, 200);
+        assertAttachment(updated, owned);
+        change.put("attachmentFileIds", List.of(removable));
+        assertError("PUT", path(created), administrator, change, 409, "VERSION_CONFLICT");
+        assertAttachment(data("GET", path(created), administrator, null, 200), owned);
+        data("DELETE", versionedPath(updated), administrator, null, 200);
+        assertThat(content(administrator, owned)).isEqualTo(404);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM t_performance_adjustment_attachment WHERE file_id=?",
+                Integer.class, Long.parseLong(owned))).isZero();
+    }
+
+    private void assertOutsideBoundAttachment(String fileId) throws Exception {
+        var input = write("202611", "OTHER", null, EXTERNAL, "1.0", null);
+        input.put("attachmentFileIds", List.of(fileId));
+        var created = data("POST", API, administrator, input, 200);
+        assertAttachment(created, fileId);
+        assertThat(content(editor, fileId)).isEqualTo(404);
+        input.put("version", created.path("version").asText());
+        input.put("attachmentFileIds", List.of());
+        var updated = data("PUT", path(created), administrator, input, 200);
+        assertThat(updated.path("attachments")).isEmpty();
+        assertThat(content(administrator, fileId)).isEqualTo(404);
+    }
+
+    private static void assertAttachment(JsonNode detail, String id) {
+        assertThat(detail.path("attachments")).hasSize(1);
+        var attachment = detail.path("attachments").get(0);
+        assertThat(attachment.path("fileId").asText()).isEqualTo(id);
+        assertThat(attachment.path("mediaType").asText()).isEqualTo("application/pdf");
+        assertThat(attachment.path("purpose").asText()).isEqualTo("PERF_ADJUSTMENT_ATTACHMENT");
+    }
+
+    private String upload(String token, String name) throws Exception {
+        String boundary = "adjustment-it-" + UUID.randomUUID();
+        String body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"uploadPurpose\"\r\n\r\n"
+                + "PERF_ADJUSTMENT_ATTACHMENT\r\n--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"file\"; filename=\"" + name + "\"\r\n"
+                + "Content-Type: application/octet-stream\r\n\r\n%PDF-1.4\n%%EOF\r\n--" + boundary + "--\r\n";
+        var upload = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/files/uploads"))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        var response = client.send(upload, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return json.readTree(response.body()).path("data").path("fileId").asText();
+    }
+
+    private int content(String token, String file) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/files/" + file + "/content"))
+                .header("Authorization", "Bearer " + token).build();
+        return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
     }
 
     @ParameterizedTest
@@ -469,22 +612,37 @@ class PerformanceAdjustmentIntegrationTest {
                 VALUES (?,'PERFORMANCE_ADJUSTMENT_IT_EDITOR','绩效调整验收编辑','CUSTOM','ACTIVE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
                 """, EDITOR_ROLE);
         jdbc.update("INSERT INTO t_user_role(user_id,role_id,create_time) VALUES (?,?,UTC_TIMESTAMP(3))", EDITOR, EDITOR_ROLE);
+        jdbc.update("""
+                INSERT INTO t_role(id,role_code,name,role_source,status,create_time,update_time)
+                VALUES (?,'PERFORMANCE_ADJUSTMENT_IT_COMMENTER','验收评论人员','CUSTOM','ACTIVE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """, COMMENTER_ROLE);
+        jdbc.update("INSERT INTO t_user_role(user_id,role_id,create_time) VALUES (?,?,UTC_TIMESTAMP(3))", EXTERNAL, COMMENTER_ROLE);
         grant(MODULE, List.of("VIEW", "CREATE", "EDIT", "DELETE"));
         grant("PERFORMANCE", List.of("VIEW"));
         grant("ISSUE", List.of("VIEW"));
+        grantActions(EDITOR_ROLE, "COMMENT", List.of("VIEW", "CREATE", "EDIT", "DELETE"));
+        grantActions(COMMENTER_ROLE, "COMMENT", List.of("VIEW", "CREATE"));
+        jdbc.update("""
+                INSERT INTO t_role_data_scope(role_id,module_code,scope_code,create_time,update_time)
+                VALUES (?,?,'ALL',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """, COMMENTER_ROLE, MODULE);
     }
 
     private void grant(String module, List<String> actions) {
-        for (String action : actions) {
-            jdbc.update("""
-                    INSERT INTO t_role_permission(role_id,module_code,permission_kind,permission_code,create_time)
-                    VALUES (?,?,'ACTION',?,UTC_TIMESTAMP(3))
-                    """, EDITOR_ROLE, module, action);
-        }
+        grantActions(EDITOR_ROLE, module, actions);
         jdbc.update("""
                 INSERT INTO t_role_data_scope(role_id,module_code,scope_code,create_time,update_time)
                 VALUES (?,?,'DEPT_ONLY',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
                 """, EDITOR_ROLE, module);
+    }
+
+    private void grantActions(long role, String module, List<String> actions) {
+        for (String action : actions) {
+            jdbc.update("""
+                    INSERT INTO t_role_permission(role_id,module_code,permission_kind,permission_code,create_time)
+                    VALUES (?,?,'ACTION',?,UTC_TIMESTAMP(3))
+                    """, role, module, action);
+        }
     }
 
     private void department(long id, String number) {
@@ -587,7 +745,23 @@ class PerformanceAdjustmentIntegrationTest {
     @AfterEach
     void clearAdjustments() {
         if (!fixtureStarted) return;
+        jdbc.update("DELETE FROM t_inbox_message WHERE target_type=? AND actor_id BETWEEN ? AND ?", MODULE, ADMIN, EXTERNAL);
+        jdbc.update("""
+                DELETE m FROM t_comment_mention m JOIN t_comment c ON c.id=m.comment_id
+                WHERE c.target_type=? AND c.author_id BETWEEN ? AND ?
+                """, MODULE, ADMIN, EXTERNAL);
+        for (int depth = 1; depth >= 0; depth--) {
+            jdbc.update("DELETE FROM t_comment WHERE target_type=? AND author_id BETWEEN ? AND ? AND depth=?",
+                    MODULE, ADMIN, EXTERNAL, depth);
+        }
+        jdbc.update("""
+                DELETE rel FROM t_performance_adjustment_attachment rel
+                JOIN t_performance_adjustment a ON a.id=rel.adjustment_id
+                WHERE a.user_id BETWEEN ? AND ?
+                """, ADMIN, EXTERNAL);
         jdbc.update("DELETE FROM t_performance_adjustment WHERE user_id BETWEEN ? AND ?", ADMIN, EXTERNAL);
+        jdbc.update("DELETE FROM t_file WHERE upload_purpose='PERF_ADJUSTMENT_ATTACHMENT' AND uploaded_by BETWEEN ? AND ?",
+                ADMIN, EXTERNAL);
         jdbc.update("DELETE FROM t_operation_log WHERE actor_id BETWEEN ? AND ? AND target_type=?", ADMIN, EXTERNAL, MODULE);
     }
 
@@ -604,7 +778,7 @@ class PerformanceAdjustmentIntegrationTest {
         jdbc.update("DELETE FROM t_operation_log WHERE actor_id BETWEEN ? AND ?", ADMIN, EXTERNAL);
         jdbc.update("DELETE FROM t_user_role WHERE user_id BETWEEN ? AND ?", ADMIN, EXTERNAL);
         jdbc.update("DELETE FROM t_user WHERE id BETWEEN ? AND ?", ADMIN, EXTERNAL);
-        jdbc.update("DELETE FROM t_role WHERE id=?", EDITOR_ROLE);
+        jdbc.update("DELETE FROM t_role WHERE id IN (?,?)", EDITOR_ROLE, COMMENTER_ROLE);
         jdbc.update("DELETE FROM t_department WHERE id IN (?,?)", DEPT_A, DEPT_B);
     }
 

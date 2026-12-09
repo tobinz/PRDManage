@@ -130,6 +130,15 @@
         "scope_config": "预留的可选数据范围配置，当前以范围编码判定"
       }
     },
+    "t_performance_adjustment_attachment": {
+      "module": "组织与系统",
+      "description": "绩效调整附件关联",
+      "columns": {
+        "adjustment_id": "绩效调整记录 ID",
+        "file_id": "私有附件文件 ID",
+        "create_time": "附件绑定时间（UTC）"
+      }
+    },
     "t_performance_adjustment": {
       "module": "组织与系统",
       "description": "月度绩效调整记录",

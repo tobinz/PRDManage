@@ -4,6 +4,7 @@ import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.PageResult;
 import com.prdmanage.module.access.CollaborationPage;
 import com.prdmanage.module.access.CollaborationTargets;
+import com.prdmanage.module.access.CollaborationTargets.Purpose;
 import com.prdmanage.module.access.TargetType;
 import com.prdmanage.module.document.DocumentTypes.Item;
 import com.prdmanage.module.document.DocumentTypes.VersionItem;
@@ -38,7 +39,7 @@ class DocumentQueries {
     }
 
     PageResult<Item> list(CurrentUser actor, Filter filter, CollaborationPage page) {
-        var selection = targets.select(actor, filter.objectType(), filter.targetType(), filter.targetId(), null);
+        var selection = targets.select(actor, filter.objectType(), filter.targetType(), filter.targetId(), null, Purpose.DOCUMENT);
         var parameters = new LinkedHashMap<>(selection.parameters());
         String from = DOCUMENT_JOINS;
         if (filter.categoryItemId() != null) {

@@ -47,7 +47,7 @@ class PerformanceAdjustmentWizardServiceTest {
     private final PerformanceAdjustmentWizardMapper mapper = mock(PerformanceAdjustmentWizardMapper.class);
     private final PerformanceAdjustmentMapper adjustments = mock(PerformanceAdjustmentMapper.class);
     private final PerformanceAdjustmentService scope = new PerformanceAdjustmentService(adjustments, permissions,
-            access, null, clock);
+            access, null, null, clock);
     private final PerformanceAdjustmentWizardService wizard =
             new PerformanceAdjustmentWizardService(mapper, adjustments, scope, clock);
 
@@ -174,7 +174,8 @@ class PerformanceAdjustmentWizardServiceTest {
         assertThat(history.items()).containsExactly(row);
         assertThat(history.hiddenCount()).isZero();
         var lookup = wizard.lookup(ACTOR, key);
-        assertThat(lookup.existing()).isSameAs(row);
+        assertThat(lookup.existing().row()).isSameAs(row);
+        assertThat(lookup.existing().attachments()).isEmpty();
         assertThat(lookup.performanceDeduction()).isEqualTo(new BigDecimal("-1.5"));
         verify(mapper, never()).businessTotals(any(), anyLong());
     }

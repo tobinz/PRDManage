@@ -11,6 +11,9 @@ import com.prdmanage.module.rd.RdTypes.Task;
 import com.prdmanage.module.rd.RdTypes.TaskBatchDelete;
 import com.prdmanage.module.rd.RdTypes.TaskDeleteItem;
 import com.prdmanage.module.rd.RdTypes.TaskDetail;
+import com.prdmanage.module.rd.RdTypes.TaskHistoricalDateCandidate;
+import com.prdmanage.module.rd.RdTypes.TaskHistoricalDateResult;
+import com.prdmanage.module.rd.RdTypes.TaskHistoricalDateWrite;
 import com.prdmanage.module.rd.RdTypes.TaskTransition;
 import com.prdmanage.module.rd.RdTypes.TaskWrite;
 import jakarta.validation.Valid;
@@ -28,9 +31,11 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/tasks")
 class RdTaskController {
     private final RdTaskService tasks;
+    private final RdTaskHistoricalDateService dates;
 
-    RdTaskController(RdTaskService tasks) {
+    RdTaskController(RdTaskService tasks, RdTaskHistoricalDateService dates) {
         this.tasks = tasks;
+        this.dates = dates;
     }
 
     @GetMapping
@@ -69,6 +74,20 @@ class RdTaskController {
     @GetMapping("/summary")
     Result<ActiveTaskSummary> summary(@AuthenticationPrincipal CurrentUser actor) {
         return Result.ok(tasks.activeSummary(actor));
+    }
+
+    @GetMapping("/historical-dates/candidates")
+    Result<PageResult<TaskHistoricalDateCandidate>> historicalDateCandidates(
+            @AuthenticationPrincipal CurrentUser actor,
+            @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "10") int pageSize) {
+        return Result.ok(dates.candidates(actor, pageNum, pageSize));
+    }
+
+    @PostMapping("/historical-dates")
+    Result<TaskHistoricalDateResult> historicalDates(@AuthenticationPrincipal CurrentUser actor,
+                                                     @Valid @RequestBody TaskHistoricalDateWrite input) {
+        return Result.ok(dates.execute(actor, input));
     }
 
     @GetMapping("/{id}")

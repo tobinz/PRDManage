@@ -1,6 +1,7 @@
 package com.prdmanage.module.performance;
 
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.ADJUSTMENT_MODULE;
+import static com.prdmanage.module.performance.PerformanceEvaluationRules.assessmentPeople;
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.deduction;
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.peopleScope;
 import static com.prdmanage.module.performance.PerformanceTypes.*;
@@ -16,6 +17,7 @@ import com.prdmanage.module.performance.PerformanceEvaluationRules.AssessmentPer
 import com.prdmanage.module.performance.PerformanceMapper.Aggregate;
 import com.prdmanage.module.performance.PerformanceMapper.PeopleFilter;
 import com.prdmanage.module.performance.PerformanceMapper.PenaltyRow;
+import com.prdmanage.module.performance.PerformanceTaskMapper.TaskAggregate;
 import com.prdmanage.module.system.SystemChecks;
 import com.prdmanage.module.system.permission.PermissionService;
 import java.util.List;
@@ -27,42 +29,68 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 class PerformanceService {
 
-    private static final String MODULE = "PERFORMANCE";
-
     private final PerformanceMapper mapper;
+    private final PerformanceTaskMapper taskMapper;
     private final PermissionService permissions;
     private final ObjectScopePolicy access;
     private final BusinessClock clock;
 
-    PerformanceService(PerformanceMapper mapper, PermissionService permissions, ObjectScopePolicy access,
+    PerformanceService(PerformanceMapper mapper, PerformanceTaskMapper taskMapper, PermissionService permissions, ObjectScopePolicy access,
                        BusinessClock clock) {
         this.mapper = mapper;
+        this.taskMapper = taskMapper;
         this.permissions = permissions;
         this.access = access;
         this.clock = clock;
     }
 
-    public MonthPage list(CurrentUser actor, String month, String q, boolean includeInactive, int pageNum, int pageSize) {
+    public MonthPage<Row> list(CurrentUser actor, String month, String q, boolean includeInactive, boolean includeDeparted,
+                               int pageNum, int pageSize) {
         var period = period(month);
         var page = SystemChecks.page(pageNum, pageSize);
-        var filter = people(actor, q, includeInactive, null);
+        var filter = people(actor, q, includeInactive, includeDeparted, null);
         int count = mapper.countPeople(filter);
         var items = page.offset() < count ? rows(actor, period, filter, page.offset(), page.size()) : List.<Row>of();
-        return new MonthPage(period.month(), items, count, pageNum, pageSize);
+        return new MonthPage<>(period.month(), items, count, pageNum, pageSize);
+    }
+
+    public MonthPage<TaskRow> tasks(CurrentUser actor, String month, String q, boolean includeInactive,
+                                    boolean includeDeparted, int pageNum, int pageSize) {
+        var period = period(month);
+        var page = SystemChecks.page(pageNum, pageSize);
+        var filter = people(actor, q, includeInactive, includeDeparted, null);
+        int count = mapper.countPeople(filter);
+        var selection = PerformanceMapper.pageOfPeople(filter, page.offset(), page.size());
+        var items = page.offset() < count
+                ? taskMapper.totals(selection, period, access.scope(actor, TargetType.RD_TASK, "t"))
+                    .stream().map(PerformanceService::taskRow).toList()
+                : List.<TaskRow>of();
+        return new MonthPage<>(period.month(), items, count, pageNum, pageSize);
+    }
+
+    public PageResult<Person> people(CurrentUser actor, String q, boolean includeInactive, boolean includeDeparted,
+                                     int pageNum, int pageSize) {
+        var page = SystemChecks.page(pageNum, pageSize);
+        var filter = people(actor, q, includeInactive, includeDeparted, null);
+        int count = mapper.countPeople(filter);
+        var items = page.offset() < count
+                ? mapper.people(PerformanceMapper.pageOfPeople(filter, page.offset(), page.size()))
+                : List.<Person>of();
+        return new PageResult<>(items, count, pageNum, pageSize);
     }
 
     public ScoreDetail scoreDetail(CurrentUser actor, long userId, String month) {
         var period = period(month);
-        var filter = people(actor, null, true, userId);
+        var filter = people(actor, null, true, true, userId);
         var scope = issueScope(actor);
-        var entries = mapper.totals(filter, period, scope, 0, 1);
+        var entries = mapper.totals(PerformanceMapper.pageOfPeople(filter, 0, 1), period, scope);
         var byPerson = entries.stream().findFirst().orElseThrow(SystemChecks::notFound);
         boolean adjustmentScopeAllowed = mapper.personInScope(userId, peopleScope(permissions, actor,
                 ADJUSTMENT_MODULE, "u"));
         boolean adjustmentsVisible = permissions.hasAction(actor, ADJUSTMENT_MODULE, "VIEW") && adjustmentScopeAllowed;
         var penalties = mapper.penalties(userId, period, scope).stream()
                 .map(row -> penalty(period, row, adjustmentsVisible)).toList();
-        var calculation = score(byPerson.totals());
+        var calculation = PerformanceScorer.calculate(byPerson.totals());
         var adjustmentScore = byPerson.adjustmentScore();
         var adjustments = adjustmentsVisible ? visibleAdjustments(actor, userId, period.compactMonth())
                 : List.<ScoreAdjustment>of();
@@ -94,27 +122,29 @@ class PerformanceService {
         var period = period(month);
         var metric = Metric.parse(metricName);
         var page = SystemChecks.page(pageNum, pageSize);
-        mapper.person(people(actor, null, true, userId)).orElseThrow(SystemChecks::notFound);
+        mapper.person(people(actor, null, true, true, userId)).orElseThrow(SystemChecks::notFound);
         var scope = issueScope(actor);
         int count = mapper.countIssues(userId, period, scope, metric);
         var items = page.offset() < count ? mapper.issues(userId, period, scope, metric, page) : List.<Issue>of();
         return new PageResult<>(items, count, pageNum, pageSize);
     }
 
-    public List<Row> export(CurrentUser actor, String month, String q, boolean includeInactive, long offset, int limit) {
-        return rows(actor, period(month), people(actor, q, includeInactive, null), offset, limit);
+    public List<Row> export(CurrentUser actor, String month, String q, boolean includeInactive, boolean includeDeparted,
+                            long offset, int limit) {
+        return rows(actor, period(month), people(actor, q, includeInactive, includeDeparted, null), offset, limit);
     }
 
     private List<Row> rows(CurrentUser actor, AssessmentPeriod period, PeopleFilter filter, long offset, int limit) {
-        return mapper.totals(filter, period, issueScope(actor), offset, limit).stream().map(PerformanceService::row).toList();
+        return mapper.totals(PerformanceMapper.pageOfPeople(filter, offset, limit), period, issueScope(actor))
+                .stream().map(PerformanceService::row).toList();
     }
 
     private AssessmentPeriod period(String month) {
         return AssessmentPeriod.of(month, clock.businessDate());
     }
 
-    private PeopleFilter people(CurrentUser actor, String q, boolean includeInactive, Long userId) {
-        return new PeopleFilter(SystemChecks.text(q), includeInactive, peopleScope(permissions, actor, MODULE, "u"), userId);
+    private PeopleFilter people(CurrentUser actor, String q, boolean includeInactive, boolean includeDeparted, Long userId) {
+        return assessmentPeople(permissions, actor, q, includeInactive, includeDeparted, userId);
     }
 
     private SqlScope issueScope(CurrentUser actor) {
@@ -123,14 +153,18 @@ class PerformanceService {
 
     private static Row row(Aggregate aggregate) {
         var totals = aggregate.totals();
-        var rawScore = score(totals).score();
+        var rawScore = PerformanceScorer.calculate(totals).score();
         var adjustmentScore = aggregate.adjustmentScore();
         return new Row(aggregate.person(), totals.appliedCount(), totals.carriedOverCount(), totals.totalCount(),
                 totals.completedCount(), totals.overdueCompletedCount(), totals.incompleteCount(), totals.overdueIncompleteCount(),
                 rawScore, adjustmentScore, PerformanceScorer.finalScore(rawScore, adjustmentScore));
     }
 
-    private static PerformanceScorer.Score score(Totals totals) {
-        return PerformanceScorer.calculate(totals.appliedCount(), totals.completedCount(), totals.overdueDays());
+    private static TaskRow taskRow(TaskAggregate aggregate) {
+        var rawScore = PerformanceScorer.taskScore(aggregate.overdueDays());
+        var adjustmentScore = aggregate.adjustmentScore();
+        return new TaskRow(aggregate.person(), aggregate.totalCount(), aggregate.completedCount(),
+                aggregate.overdueCompletedCount(), aggregate.incompleteCount(), aggregate.overdueIncompleteCount(),
+                rawScore, adjustmentScore, PerformanceScorer.finalScore(rawScore, adjustmentScore));
     }
 }

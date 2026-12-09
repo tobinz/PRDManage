@@ -2,13 +2,17 @@ package com.prdmanage.module.performance;
 
 import static com.prdmanage.module.system.permission.PermissionCatalog.*;
 
+import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.module.access.ObjectScopePolicy.SqlScope;
+import com.prdmanage.module.performance.PerformanceMapper.PeopleFilter;
 import com.prdmanage.module.system.SystemChecks;
 import com.prdmanage.module.system.permission.PermissionService;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +35,10 @@ public final class PerformanceEvaluationRules {
 
         public static AssessmentPeriod of(String value, LocalDate today, String errorField) {
             YearMonth month = value == null ? YearMonth.from(today) : parseMonth(value, errorField);
+            return forMonth(month, today);
+        }
+
+        static AssessmentPeriod forMonth(YearMonth month, LocalDate today) {
             LocalDate end = month.atEndOfMonth();
             return new AssessmentPeriod(month.toString(), month.atDay(1), end, today.isBefore(end) ? today : end);
         }
@@ -41,6 +49,11 @@ public final class PerformanceEvaluationRules {
 
         public boolean started() {
             return !statEndDate.isBefore(monthStart);
+        }
+
+        LocalDateTime taskCreationLimitUtc() {
+            return LocalDateTime.ofInstant(statEndDate.plusDays(1).atStartOfDay(BusinessClock.BUSINESS_ZONE).toInstant(),
+                    ZoneOffset.UTC);
         }
 
         private static YearMonth parseMonth(String value, String errorField) {
@@ -54,6 +67,12 @@ public final class PerformanceEvaluationRules {
                 throw SystemChecks.field(errorField, "考核月份格式应为 YYYY-MM 或 yyyyMM");
             }
         }
+    }
+
+    static PeopleFilter assessmentPeople(PermissionService permissions, CurrentUser actor, String q,
+                                         boolean includeInactive, boolean includeDeparted, Long userId) {
+        return new PeopleFilter(SystemChecks.text(q), includeInactive, includeDeparted,
+                peopleScope(permissions, actor, "PERFORMANCE", "u"), userId);
     }
 
     public static SqlScope peopleScope(PermissionService permissions, CurrentUser actor, String moduleCode,
@@ -93,6 +112,26 @@ public final class PerformanceEvaluationRules {
                      ELSE GREATEST(DATEDIFF(IF(%4$s,%1$s.actual_completion_date,%3$s),
                                             GREATEST(%1$s.expected_completion_date,%2$s)),0) END
                 """.formatted(issueAlias, monthStartSql, statEndDateSql, completed(issueAlias, statEndDateSql));
+    }
+
+    static String taskCandidate(String taskAlias) {
+        return ":statEndDate>=:monthStart AND " + taskAlias + ".create_time<:taskCreationLimitUtc";
+    }
+
+    static String taskPool(String effectiveActualDate) {
+        return "(" + effectiveActualDate + " IS NULL OR " + effectiveActualDate + ">=:monthStart)";
+    }
+
+    static String taskCompleted(String effectiveActualDate) {
+        return "(" + effectiveActualDate + " IS NOT NULL AND " + effectiveActualDate + "<=:statEndDate)";
+    }
+
+    static String taskOverdueDays(String effectiveActualDate, String plannedDate) {
+        return """
+                CASE WHEN %2$s IS NULL THEN 0 ELSE GREATEST(
+                    DATEDIFF(LEAST(COALESCE(%1$s,:statEndDate),:statEndDate),
+                             GREATEST(%2$s,DATE_SUB(:monthStart,INTERVAL 1 DAY))),0) END
+                """.formatted(effectiveActualDate, plannedDate);
     }
 
     static BigDecimal deduction(long overdueDays) {

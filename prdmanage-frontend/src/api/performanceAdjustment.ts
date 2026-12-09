@@ -1,5 +1,6 @@
 import type { EntityId, EntityVersion } from '../utils/decimalString'
 import { request } from '../utils/http'
+import type { PrivateFile } from './file'
 import type { Page } from './system'
 
 export type AdjustmentModuleType = 'ISSUE' | 'PRESALES_SUPPORT' | 'RD_PROJECT' | 'OTHER'
@@ -32,6 +33,7 @@ export interface AdjustmentWrite {
   userId: EntityId
   adjustmentScore: number
   description: string
+  attachmentFileIds?: EntityId[]
 }
 
 export interface BusinessOwner {
@@ -64,6 +66,10 @@ export interface AdjustmentRow extends AdjustmentWrite {
   createTime: string
   updateTime: string
   version: EntityVersion
+}
+
+export interface AdjustmentDetail extends AdjustmentRow {
+  attachments: PrivateFile[]
 }
 
 export interface UserMonthQuery {
@@ -127,13 +133,13 @@ export interface AdjustmentLookup extends AdjustmentKey {
   businessNo: string | null
   businessName: string | null
   performanceDeduction: number
-  existing: AdjustmentRow | null
+  existing: AdjustmentDetail | null
 }
 
 const base = '/performance-adjustments'
 export const performanceAdjustmentApi = {
   list: (params: AdjustmentQuery) => request<Page<AdjustmentRow>>({ url: base, params }),
-  get: (id: EntityId) => request<AdjustmentRow>({ url: `${base}/${id}` }),
+  get: (id: EntityId) => request<AdjustmentDetail>({ url: `${base}/${id}` }),
   businessOptions: (params: BusinessOptionsQuery) =>
     request<Page<AdjustmentBusinessOption>>({ url: `${base}/business-options`, params }),
   userMonth: (params: UserMonthQuery & PageQuery) =>
@@ -143,9 +149,9 @@ export const performanceAdjustmentApi = {
   businessHistory: (params: BusinessHistoryQuery) =>
     request<BusinessAdjustmentHistory>({ url: `${base}/business-history`, params }),
   lookup: (params: AdjustmentKey) => request<AdjustmentLookup>({ url: `${base}/lookup`, params }),
-  create: (data: AdjustmentWrite) => request<AdjustmentRow>({ method: 'post', url: base, data }),
+  create: (data: AdjustmentWrite) => request<AdjustmentDetail>({ method: 'post', url: base, data }),
   update: (id: EntityId, data: AdjustmentWrite & { version: EntityVersion }) =>
-    request<AdjustmentRow>({ method: 'put', url: `${base}/${id}`, data }),
+    request<AdjustmentDetail>({ method: 'put', url: `${base}/${id}`, data }),
   remove: (id: EntityId, version: EntityVersion) =>
     request<null>({ method: 'delete', url: `${base}/${id}`, params: { version } }),
 }

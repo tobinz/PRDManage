@@ -31,7 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 @Validated
 @RestController
 @RequestMapping({
-    "/api/{resource:rd-projects|tasks|issues|presales-supports|software-products|device-models|integration-projects|integration-tasks}/{targetId}/comments",
+    "/api/{resource:rd-projects|tasks|issues|presales-supports|software-products|device-models|integration-projects|integration-tasks|performance-adjustments}/{targetId}/comments",
     "/api/products/{resource:hardware}/{targetId}/comments"
 })
 class CommentController {
@@ -102,6 +102,7 @@ class CommentController {
             case "device-models" -> TargetType.DEVICE_MODEL;
             case "integration-projects" -> TargetType.INTEGRATION_PROJECT;
             case "integration-tasks" -> TargetType.INTEGRATION_TASK;
+            case "performance-adjustments" -> TargetType.PERFORMANCE_ADJUSTMENT;
             default -> throw CommentErrors.notFound();
         };
         return new ObjectKey(type, targetId);

@@ -36,7 +36,8 @@ class PersonProfileService {
         var today = clock.businessDate();
         var dates = new PersonProfileMapper.Dates(today, today.withDayOfMonth(1), today.withDayOfYear(1), superOverdueDays);
         return new PersonProfile(id, person.userNo(), person.displayName(), person.departmentName(), person.jobTitle(),
-                person.phone(), person.email(), person.status(), today, dates.monthStart(), dates.yearStart(),
+                person.phone(), person.email(), person.status(), person.employmentStatus(),
+                today, dates.monthStart(), dates.yearStart(),
                 superOverdueDays, mapper.issues(id, dates, access.scope(actor, ISSUE, "i")),
                 mapper.presales(id, dates, access.scope(actor, PRESALES_SUPPORT, "s")),
                 mapper.rdTasks(id, dates, access.scope(actor, RD_TASK, "t")));

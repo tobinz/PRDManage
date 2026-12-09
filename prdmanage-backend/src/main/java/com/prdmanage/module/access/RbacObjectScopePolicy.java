@@ -35,6 +35,7 @@ class RbacObjectScopePolicy implements ObjectScopePolicy {
         if (actor == null) return DENY;
         if (actor.systemAdmin()) return ALLOW;
         if (!alias.matches("[a-zA-Z][a-zA-Z0-9_]*")) throw new IllegalArgumentException("无效的 SQL 表别名");
+        if (type == TargetType.PERFORMANCE_ADJUSTMENT && !permissions.hasAction(actor, type.name(), "VIEW")) return DENY;
         String scope = permissions.effectiveScope(actor, type.name());
         if (scope == null) return DENY;
         if (ALL.equals(scope)) return ALLOW;
@@ -64,6 +65,7 @@ class RbacObjectScopePolicy implements ObjectScopePolicy {
                     ? projectManager("t_integration_project", a, user) : null);
             case HARDWARE_PRODUCT, SOFTWARE_PRODUCT, DEVICE_MODEL -> either(person(a + ".maintainer_id", user),
                     department ? a + ".maintainer_id IS NULL" : null);
+            case PERFORMANCE_ADJUSTMENT -> person(a + ".user_id", user);
         };
     }
 
@@ -116,6 +118,7 @@ class RbacObjectScopePolicy implements ObjectScopePolicy {
             case HARDWARE_PRODUCT -> "t_product";
             case SOFTWARE_PRODUCT -> "t_software_product";
             case DEVICE_MODEL -> "t_device_model";
+            case PERFORMANCE_ADJUSTMENT -> "t_performance_adjustment";
         };
     }
 }

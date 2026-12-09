@@ -62,6 +62,12 @@ class PerformanceScorerTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"0,30.0", "1,29.5", "2,29.0", "60,0.0", "61,0.0"})
+    void tasksUseOnlyBaseScoreAndDailyDeduction(long overdueDays, String expected) {
+        assertThat(PerformanceScorer.taskScore(overdueDays)).isEqualTo(new BigDecimal(expected));
+    }
+
+    @ParameterizedTest
     @CsvSource({
             "2026-11-15,2026-10-25,2026-11-03,true,2,逾期完成（当月起算）：实际完成 2026-11-03 − 考核月初 2026-11-01",
             "2026-11-15,2026-11-05,2026-11-09,true,4,逾期完成：实际完成 2026-11-09 − 预计完成 2026-11-05",

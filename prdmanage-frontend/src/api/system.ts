@@ -120,6 +120,7 @@ export interface PersonProfile {
   phone: string | null
   email: string | null
   status: AccountStatus
+  employmentStatus: EmploymentStatus
   businessDate: string
   monthStart: string
   yearStart: string

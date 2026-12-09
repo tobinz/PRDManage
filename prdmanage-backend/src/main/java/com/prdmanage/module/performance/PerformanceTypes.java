@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.prdmanage.module.system.SystemChecks;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 final class PerformanceTypes {
@@ -40,7 +41,8 @@ final class PerformanceTypes {
         }
     }
 
-    record Person(long userId, String userNo, String displayName, String departmentName, String status) {
+    record Person(long userId, String userNo, String displayName, String departmentName, String status,
+                  String employmentStatus) {
     }
 
     record Totals(int appliedCount, int carriedOverCount, int totalCount, int completedCount,
@@ -52,7 +54,67 @@ final class PerformanceTypes {
                BigDecimal score, BigDecimal adjustmentScore, BigDecimal finalScore) {
     }
 
-    record MonthPage(String month, List<Row> items, int total, int pageNum, int pageSize) {
+    record TaskRow(@JsonUnwrapped Person person, int totalCount, int completedCount, int overdueCompletedCount,
+                   int incompleteCount, int overdueIncompleteCount, BigDecimal score, BigDecimal adjustmentScore,
+                   BigDecimal finalScore) {
+    }
+
+    record MonthPage<T>(String month, List<T> items, int total, int pageNum, int pageSize) {
+    }
+
+    enum Dimension {
+        ISSUE, TASK, TOTAL;
+
+        static Dimension parse(String value) {
+            try {
+                return valueOf(value);
+            } catch (IllegalArgumentException failure) {
+                throw SystemChecks.field("dimension", "请选择有效的绩效分析维度");
+            }
+        }
+    }
+
+    record AnalysisQuery(String month, Dimension dimension, List<Long> trendUserIds, Long compareUserId,
+                         boolean includeInactive, boolean includeDeparted) {
+        private static final int MAX_TREND_PEOPLE = 20;
+
+        static AnalysisQuery parse(String month, String dimension, List<String> trendUserIds, String compareUserId,
+                                   boolean includeInactive, boolean includeDeparted) {
+            var trendIds = new LinkedHashSet<Long>();
+            for (String id : trendUserIds) {
+                trendIds.add(positiveId(id, "trendUserIds"));
+                if (trendIds.size() > MAX_TREND_PEOPLE) {
+                    throw SystemChecks.field("trendUserIds", "绩效走势最多可选择 20 人");
+                }
+            }
+            Long compareId = compareUserId == null ? null : positiveId(compareUserId, "compareUserId");
+            return new AnalysisQuery(month, Dimension.parse(dimension), List.copyOf(trendIds), compareId,
+                    includeInactive, includeDeparted);
+        }
+
+        private static long positiveId(String value, String field) {
+            if (value.matches("[1-9][0-9]{0,18}")) {
+                try {
+                    return Long.parseLong(value);
+                } catch (NumberFormatException failure) {
+                    throw SystemChecks.field(field, "人员 ID 超出有效范围");
+                }
+            }
+            throw SystemChecks.field(field, "人员 ID 应为正整数的十进制字符串");
+        }
+    }
+
+    record Point(String month, BigDecimal score) {
+    }
+
+    record Trend(Person person, List<Point> points) {
+    }
+
+    record Comparison(Person person, List<Point> current, List<Point> previous) {
+    }
+
+    record Analysis(Dimension dimension, LocalDate statEndDate, boolean futureMonth, List<String> trendMonths,
+                    List<Trend> trends, Comparison comparison) {
     }
 
     record Issue(long id, String issueNo, String title, String status, LocalDate proposedOn,

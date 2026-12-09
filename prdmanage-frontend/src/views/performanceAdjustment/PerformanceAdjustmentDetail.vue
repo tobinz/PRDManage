@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { performanceAdjustmentApi, type AdjustmentRow } from '../../api/performanceAdjustment'
+import { performanceAdjustmentApi, type AdjustmentDetail } from '../../api/performanceAdjustment'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import ModalPanel from '../../components/common/ModalPanel.vue'
 import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
+import PrivateAttachments from '../../components/common/PrivateAttachments.vue'
+import CommentPanel from '../../components/comment/CommentPanel.vue'
+import { isDecimalString } from '../../utils/decimalString'
 import RecordHeading from '../../components/common/RecordHeading.vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { useListDrillBack } from '../../composables/useListReturn'
@@ -28,7 +31,10 @@ const session = useSessionStore()
 const id = route.params.id as string
 const source = useListDrillBack()
 const from = computed(() => source.value || adjustmentListPath)
-const row = ref<AdjustmentRow>()
+const canComment = computed(() => session.can('COMMENT', 'VIEW'))
+const showComments = computed(() => canComment.value && route.query.tab === 'comments')
+const anchor = isDecimalString(route.query.commentId) ? route.query.commentId : undefined
+const row = ref<AdjustmentDetail>()
 const loading = ref(true)
 const failure = ref('')
 const { ids, open, showPerson, showBusiness } = useAdjustmentDrawers()
@@ -68,7 +74,14 @@ onScopeDispose(() => { active = false })
             @click="askToDelete(row)">删除</button>
         </template>
       </RecordHeading>
-      <section class="surface adjustment-details">
+      <nav v-if="canComment" class="actions detail-tabs" aria-label="绩效调整详情页签">
+        <RouterLink class="button" :class="{ active: !showComments }"
+          :to="{ path: route.path, query: { from } }">调整信息</RouterLink>
+        <RouterLink class="button" :class="{ active: showComments }"
+          :to="{ path: route.path, query: { from, tab: 'comments' } }">评论</RouterLink>
+      </nav>
+      <CommentPanel v-if="showComments" target="PERFORMANCE_ADJUSTMENT" :target-id="id" :anchor-id="anchor" />
+      <section v-else class="surface adjustment-details">
         <dl class="record-details">
           <dt>考核月份</dt><dd class="mono">{{ row.assessmentMonth }}</dd>
           <dt>责任人</dt><dd><button class="text-button" type="button" @click="showPerson(row.userId)">{{ row.userName }}</button></dd>
@@ -89,6 +102,9 @@ onScopeDispose(() => { active = false })
           <dt>创建时间</dt><dd>{{ formatTime(row.createTime) }}</dd>
           <dt>更新时间</dt><dd>{{ formatTime(row.updateTime) }}</dd>
         </dl>
+        <h2>附件</h2>
+        <PrivateAttachments v-if="row.attachments.length" v-model="row.attachments" purpose="PERF_ADJUSTMENT_ATTACHMENT" readonly />
+        <p v-else class="muted">暂无附件</p>
       </section>
     </template>
   </LoadFeedback>
@@ -108,6 +124,7 @@ onScopeDispose(() => { active = false })
 
 <style scoped>
 .adjustment-details { padding: 20px; }
+.adjustment-details h2 { margin: 20px 0 8px; font-size: 16px; }
 .adjustment-details .text-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .danger-button { color: var(--danger); }
 </style>

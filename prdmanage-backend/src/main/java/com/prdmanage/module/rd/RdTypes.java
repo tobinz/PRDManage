@@ -111,6 +111,24 @@ public final class RdTypes {
     public record BatchDeleteResult(int deletedCount) {
     }
 
+    public enum HistoricalDateScope { SELECTED, ALL_MATCHING }
+
+    public record TaskHistoricalDateItem(@NotNull @Positive Long id, @NotNull @PositiveOrZero Long version) {
+    }
+
+    public record TaskHistoricalDateWrite(@NotNull HistoricalDateScope scope,
+                                          @Size(max = 100) List<@Valid @NotNull TaskHistoricalDateItem> items,
+                                          boolean confirmAll) {
+    }
+
+    public record TaskHistoricalDateCandidate(long id, String taskNo, String name, long projectId,
+                                              String projectNo, String projectName, LocalDate plannedEndDate,
+                                              LocalDate actualEndDate, LocalDate targetActualEndDate, long version) {
+    }
+
+    public record TaskHistoricalDateResult(int updatedCount, int skippedCount) {
+    }
+
     public record RdGanttGraph(Project project, List<TaskPackage> packages, List<Task> tasks) {
     }
 

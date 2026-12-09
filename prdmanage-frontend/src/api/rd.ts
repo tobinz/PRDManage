@@ -202,6 +202,21 @@ export interface TaskDeleteItem {
   version: EntityVersion
 }
 
+export interface TaskHistoricalDateCandidate extends TaskDeleteItem {
+  taskNo: string
+  name: string
+  projectId: EntityId
+  projectNo: string
+  projectName: string
+  plannedEndDate: string
+  actualEndDate: string | null
+  targetActualEndDate: string
+}
+
+export type TaskHistoricalDateWrite =
+  | { scope: 'SELECTED'; items: TaskDeleteItem[] }
+  | { scope: 'ALL_MATCHING'; confirmAll: true }
+
 export async function allPages<T>(load: (params: PageQuery) => Promise<Page<T>>): Promise<T[]> {
   const pageSize = 100
   const first = await load({ pageNum: 1, pageSize })
@@ -260,6 +275,10 @@ export const packageApi = {
 
 export const taskApi = {
   summary: () => request<ActiveTaskSummary>({ url: '/tasks/summary' }),
+  historicalDateCandidates: (params: Pick<PageQuery, 'pageNum' | 'pageSize'>, signal?: AbortSignal) =>
+    request<Page<TaskHistoricalDateCandidate>>({ url: '/tasks/historical-dates/candidates', params, signal }),
+  historicalDates: (data: TaskHistoricalDateWrite) =>
+    request<{ updatedCount: number; skippedCount: number }>({ method: 'post', url: '/tasks/historical-dates', data }),
   unpackagedSummary: (projectId: EntityId) =>
     request<UnpackagedTaskSummary>({ url: `${projectUrl(projectId)}/tasks/unpackaged-summary` }),
   list: (params: TaskQuery, projectId?: EntityId) =>
