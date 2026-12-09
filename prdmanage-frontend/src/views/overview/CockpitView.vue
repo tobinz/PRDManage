@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
-import { overviewApi, type AlertPeopleFilter, type Alerts, type Cockpit, type ProjectFilter, type ProjectOption } from '../../api/overview'
+import { overviewApi, type Alerts, type Cockpit, type ProjectFilter, type ProjectOption } from '../../api/overview'
 import ListPager from '../../components/common/ListPager.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import PageSectionNav from '../../components/common/PageSectionNav.vue'
+import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { PAGE_SIZES } from '../../composables/useListState'
 import { useSessionStore } from '../../stores/session'
-import { isDecimalString } from '../../utils/decimalString'
+import { isDecimalString, type EntityId } from '../../utils/decimalString'
 import { ApiError } from '../../utils/http'
 import AlertTable from './AlertTable.vue'
 import CockpitOverview from './CockpitOverview.vue'
@@ -28,6 +29,8 @@ const loading = ref(false)
 const failure = ref('')
 const forbidden = ref(false)
 const trendRefresh = ref(0)
+const personOpen = ref(false)
+const personId = ref<EntityId | null>(null)
 let generation = 0
 const projectId = computed(() => isDecimalString(route.query.projectId) ? route.query.projectId : '')
 const project = computed<ProjectFilter | undefined>(() => projectId.value ? {
@@ -129,12 +132,13 @@ function refresh() {
 function chooseView(view: string) {
   void router.push({ query: { ...route.query, tab: undefined, view } })
 }
-function chooseAlerts(category = 'ALL', objectType?: string, health?: string, people?: AlertPeopleFilter) {
+function chooseAlerts(category = 'ALL', objectType?: string, health?: string) {
   void router.push({ query: { ...route.query, tab: undefined, view: 'alerts', category, objectType, health,
-    ownerId: people?.ownerId, unassigned: people?.unassigned ? 'true' : undefined, pageNum: undefined } })
+    ownerId: undefined, unassigned: undefined, pageNum: undefined } })
 }
-function showOverdueIssues(people?: AlertPeopleFilter) {
-  chooseAlerts('OVERDUE', 'ISSUE', undefined, people)
+function showPerson(id: EntityId) {
+  personId.value = id
+  personOpen.value = true
 }
 function replaceFilters(query: LocationQueryRaw) {
   return router.replace({ query: { ...route.query, pageNum: undefined, ...query } })
@@ -164,13 +168,13 @@ function changePage(page: number) {
   </nav>
   <PageSectionNav v-if="!isAlerts && !forbidden" label="驾驶舱页内导航" top-id="cockpit-top" :sections="sections" />
   <CockpitOverview v-if="!isAlerts && !forbidden" :data="summary" :project="project" :from="$route.fullPath" :loading="loading"
-    :failure="failure" @alerts="chooseAlerts" @retry="load">
+    :failure="failure" @alerts="chooseAlerts" @person="showPerson" @retry="load">
     <IssueCockpitPanel :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
-      @alerts="showOverdueIssues" @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
+      @person="showPerson" @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
     <RdTaskCockpitPanel v-if="showRd" :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
-      @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
+      @person="showPerson" @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
     <PresalesCockpitPanel v-if="showPresales" :project="project" :from="$route.fullPath" :refresh-key="trendRefresh"
-      @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
+      @person="showPerson" @forbidden="exitForbidden" @invalid-project="removeInvalidProject" />
   </CockpitOverview>
   <LoadFeedback v-else-if="!forbidden" preserve :loading="loading" :failure="failure" @retry="load">
     <template v-if="alerts">
@@ -204,12 +208,14 @@ function changePage(page: number) {
             </select>
           </div>
         </header>
-        <AlertTable detailed :rows="alerts.page.items" :from="$route.fullPath" :business-date="alerts.businessDate" />
+        <AlertTable detailed :rows="alerts.page.items" :from="$route.fullPath" :business-date="alerts.businessDate" @person="showPerson" />
         <ListPager :total="alerts.page.total" :page-num="pageNum" :page-size="pageSize"
           @page="changePage" @size="replaceFilters({ pageSize: String($event) })" />
       </section>
     </template>
   </LoadFeedback>
+  <PersonDetailDrawer v-if="!forbidden" v-model="personOpen" :user-id="personId" :from="$route.fullPath"
+    restoration-key="cockpit-person" />
 </template>
 <style scoped src="./overview.css"></style>
 <style scoped>

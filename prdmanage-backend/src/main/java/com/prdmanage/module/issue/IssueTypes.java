@@ -116,6 +116,17 @@ final class IssueTypes {
                                    PageResult<HistoricalCandidate> page) {
     }
 
+    record HistoricalDateCandidate(long id, String issueNo, String title, Status status, LocalDate proposedOn,
+                                   LocalDate closedOn, LocalDate requiredCompletionDate,
+                                   LocalDate expectedCompletionDate, LocalDate actualCompletionDate,
+                                   LocalDate targetExpectedCompletionDate, String expectedDateSource,
+                                   LocalDate targetActualCompletionDate, String actualDateSource, long version) {
+    }
+
+    record HistoricalDateCandidatePage(LocalDate defaultCutoffDate, LocalDate cutoffDate,
+                                       PageResult<HistoricalDateCandidate> page) {
+    }
+
     record HistoricalStatusRequest(@NotBlank String cutoffDate, @NotNull HistoricalScope scope,
                                    @Size(max = 100) List<@NotNull @Valid BatchStatusItem> items) {
     }

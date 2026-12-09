@@ -2,10 +2,13 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { resolvePageSource, usePageReturnStore } from '../stores/pageReturn'
 
-const returnableLists = new Set(['workspace', 'cockpit', 'analytics', 'performance', 'issues', 'presales-supports', 'tasks'])
+const returnableLists = new Set([
+  'workspace', 'cockpit', 'analytics', 'performance', 'performance-adjustments', 'issues', 'presales-supports', 'tasks',
+])
 const connectedViews = new Set([
   'rd-projects', 'rd-project-detail', 'integration-projects', 'integration-project-detail', 'integration-tasks',
   'products', 'hardware-product-detail', 'software-product-detail', 'device-models', 'device-model-detail',
+  'performance-adjustment-detail',
 ])
 
 export function useListDrillBack() {

@@ -16,7 +16,7 @@ button.overview-card:hover, button.overview-card[aria-pressed=true] { border-col
 .overview-table { width: 100%; border-collapse: collapse; text-align: left; }
 .overview-table th, .overview-table td { padding: 10px 14px; border-top: 1px solid var(--border); }
 .overview-table th { color: var(--muted); white-space: nowrap; }
-.overview-table :is(.table-name, .table-title) > :is(a, small, .overview-owner-name) {
+.overview-table :is(.table-name, .table-title) > :is(a, button, small, .overview-owner-name) {
   display: block; max-width: 360px;
 }
 .overview-empty { padding: 15px; text-align: center; margin: 0; color: var(--muted); }

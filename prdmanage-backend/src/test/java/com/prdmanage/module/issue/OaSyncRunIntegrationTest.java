@@ -20,6 +20,9 @@ import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -45,6 +48,7 @@ class OaSyncRunIntegrationTest {
     private static final String OA_EXPECTED = "2026-12-05";
     private static final String MANUAL_EXPECTED = "2026-12-07";
     private static final String OLD_SYNC_TIME = "2026-11-20 01:02:03.123";
+    private static final String HISTORICAL_DATES = "/issues/historical-dates";
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final String tag = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     private final String account = "OA" + tag.toUpperCase(java.util.Locale.ROOT);
@@ -1350,6 +1354,209 @@ class OaSyncRunIntegrationTest {
                 .filter(item -> number.equals(item.path("issueNo").asText())).findFirst();
         assertThat(match).hasValueSatisfying(row -> assertThat(row.path("targetActualCompletionDate").asText()).isEqualTo(target));
     }
+
+    @Test
+    void previewsAndUpdatesClosedIssuesWithBothDateFallbackOrders() throws Exception {
+        String cutoff = "1900-06-20";
+        var samples = historicalDateSamples(cutoff);
+        var ids = new ArrayList<String>();
+        for (int i = 0; i < samples.size(); i++) {
+            var sample = samples.get(i);
+            ids.add(seedDateIssue("DATE" + i, "CLOSED", cutoff, sample.actual(), sample.expected(),
+                    sample.required(), sample.archived()));
+        }
+        seedDateIssue("OPEN", "IN_PROGRESS", cutoff, null, null, null, null);
+        seedDateIssue("LATE", "CLOSED", "1900-06-21", null, null, null, null);
+        seedDateIssue("FILLED", "CLOSED", cutoff, cutoff, cutoff, null, null);
+
+        var first = historicalDatePage(cutoff, 1);
+        var second = historicalDatePage(cutoff, 2);
+        assertThat(first.path("total").intValue()).isEqualTo(samples.size());
+        assertThat(first.path("items")).hasSize(10);
+        assertThat(second.path("items")).hasSize(1);
+        var rows = new HashMap<String, JsonNode>();
+        List.of(first, second).forEach(page -> page.path("items").forEach(row -> rows.put(row.path("id").asText(), row)));
+        assertThat(rows.keySet()).containsExactlyInAnyOrderElementsOf(ids);
+        for (int i = 0; i < samples.size(); i++) assertDateCandidate(rows.get(ids.get(i)), samples.get(i));
+
+        var selection = new ArrayList<Map<String, String>>();
+        first.path("items").forEach(row -> selection.add(Map.of("id", row.path("id").asText(),
+                "version", row.path("version").asText())));
+        var selected = api("POST", HISTORICAL_DATES, Map.of("cutoffDate", cutoff, "scope", "SELECTED",
+                "items", selection.subList(0, 2)), 200);
+        assertDateUpdateCounts(selected, 2);
+        assertThat(historicalDatePage(cutoff, 1).path("total").intValue()).isEqualTo(9);
+        var all = api("POST", HISTORICAL_DATES, Map.of("cutoffDate", cutoff, "scope", "ALL_MATCHING"), 200);
+        assertDateUpdateCounts(all, 9);
+        assertThat(historicalDatePage(cutoff, 1).path("total").intValue()).isZero();
+        for (int i = 0; i < samples.size(); i++) assertDateUpdate(ids.get(i), samples.get(i));
+        assertHistoricalDateAdminOnly(cutoff);
+    }
+
+    private JsonNode historicalDatePage(String cutoff, int page) throws Exception {
+        var response = api("GET", HISTORICAL_DATES + "/candidates?cutoffDate=" + cutoff + "&pageNum=" + page,
+                null, 200);
+        assertThat(response.path("cutoffDate").asText()).isEqualTo(cutoff);
+        assertThat(response.path("defaultCutoffDate").asText())
+                .isEqualTo(LocalDate.now(ZoneId.of("Asia/Shanghai")).minusYears(1).toString());
+        return response.path("page");
+    }
+
+    private List<DateSample> historicalDateSamples(String cutoff) {
+        String actual = "1900-06-23", expected = "1900-06-24", required = "1900-06-25", archived = "1900-06-26";
+        return List.of(
+                new DateSample(null, expected, required, archived, expected, expected, "预计完成日期", null),
+                new DateSample(null, null, required, archived, required, required, "要求完成日期", "要求完成日期"),
+                new DateSample(null, null, null, archived, archived, archived, "归档日期", "归档日期"),
+                new DateSample(null, null, null, null, cutoff, cutoff, "申请日期", "申请日期"),
+                new DateSample(actual, null, required, archived, actual, actual, null, "实际完成日期"),
+                new DateSample(null, null, required, null, required, required, "要求完成日期", "要求完成日期"),
+                new DateSample(null, null, null, archived, archived, archived, "归档日期", "归档日期"),
+                new DateSample(null, expected, null, null, expected, expected, "预计完成日期", null),
+                new DateSample(actual, null, null, null, actual, actual, null, "实际完成日期"),
+                new DateSample(null, null, null, null, cutoff, cutoff, "申请日期", "申请日期"),
+                new DateSample(null, null, required, archived, required, required, "要求完成日期", "要求完成日期"));
+    }
+
+    private String seedDateIssue(String suffix, String status, String proposed, String actual, String expected,
+                                 String required, String archive) throws Exception {
+        try (var insert = db.prepareStatement("""
+                INSERT INTO t_issue(issue_no,title,type,status,proposed_by,proposed_on,problem_html,description,
+                    actual_completion_date,expected_completion_date,required_completion_date,closed_on,create_time,update_time)
+                SELECT ?, '历史日期验收', 'BUG', ?, id, ?, '<p>验收工单</p>', '已有说明', ?, ?, ?, ?,
+                    UTC_TIMESTAMP(3), UTC_TIMESTAMP(3) FROM t_user WHERE user_no=?
+                """)) {
+            insert.setString(1, tag + suffix);
+            insert.setString(2, status);
+            insert.setString(3, proposed);
+            insert.setString(4, actual);
+            insert.setString(5, expected);
+            insert.setString(6, required);
+            insert.setString(7, archive);
+            insert.setString(8, account);
+            assertThat(insert.executeUpdate()).isOne();
+        }
+        return value("SELECT id FROM t_issue WHERE issue_no='" + tag + suffix + "'");
+    }
+
+    private static void assertDateCandidate(JsonNode row, DateSample sample) {
+        assertThat(row.path("status").asText()).isEqualTo("CLOSED");
+        assertThat(row.path("actualCompletionDate").asText(null)).isEqualTo(sample.actual());
+        assertThat(row.path("expectedCompletionDate").asText(null)).isEqualTo(sample.expected());
+        assertThat(row.path("targetActualCompletionDate").asText()).isEqualTo(sample.targetActual());
+        assertThat(row.path("targetExpectedCompletionDate").asText()).isEqualTo(sample.targetExpected());
+        assertThat(row.path("actualDateSource").asText(null)).isEqualTo(sample.actualSource());
+        assertThat(row.path("expectedDateSource").asText(null)).isEqualTo(sample.expectedSource());
+    }
+
+    private void assertDateUpdate(String id, DateSample sample) throws Exception {
+        var detail = readHistoricalState(id, "CLOSED", sample.targetActual());
+        assertThat(detail.path("expectedCompletionDate").asText()).isEqualTo(sample.targetExpected());
+        assertThat(detail.path("description").asText()).startsWith("已有说明\n历史日期更新：");
+        assertThat(detail.path("transitions")).isEmpty();
+    }
+
+    private static void assertDateUpdateCounts(JsonNode result, int updated) {
+        assertThat(result.path("updatedCount").intValue()).isEqualTo(updated);
+        assertThat(result.path("skippedCount").intValue()).isZero();
+    }
+
+    private void assertHistoricalDateAdminOnly(String cutoff) throws Exception {
+        String adminToken = token;
+        try {
+            token = loginReader();
+            api("GET", HISTORICAL_DATES + "/candidates?cutoffDate=" + cutoff, null, 403);
+            api("POST", HISTORICAL_DATES, Map.of("cutoffDate", cutoff, "scope", "ALL_MATCHING"), 403);
+        } finally {
+            token = adminToken;
+        }
+    }
+
+    @Test
+    void preservesBackfilledDatesDuringOaRefreshAndReleasesTheFlagOnAdminReopen() throws Exception {
+        Files.createFile(work.resolve("release"));
+        String archiveDate = "2025-09-03";
+        String cutoff = "2025-08-20";
+        var original = dateRow("FILLOA", Map.of("GUIDRQ", archiveDate, "SHENQRQ", cutoff,
+                "WENTCLGCS", tag + "日期保护工程师"));
+        rows = List.of(original);
+        awaitStatus(start(), "SUCCEEDED");
+        String issue = sourceIssue("FILLOA");
+        var imported = readHistoricalState(issue, "CLOSED", null);
+        assertThat(imported.path("expectedCompletionDate").isNull()).isTrue();
+        String prior = "人工说明\n" + imported.path("description").asText();
+        setManualDescription(issue, prior);
+        var selection = Map.of("id", issue, "version", issueVersion(issue));
+        var result = api("POST", HISTORICAL_DATES, Map.of("cutoffDate", cutoff, "scope", "SELECTED",
+                "items", List.of(selection)), 200);
+        assertDateUpdateCounts(result, 1);
+        String note = assertBackfilledOaDates(issue, archiveDate, prior);
+        assertDateBackfillAudit(issue, cutoff, archiveDate);
+
+        var changed = new HashMap<>(original);
+        changed.put("XIANGXMS", "日期已补齐后的 OA 内容变更");
+        rows = List.of(changed);
+        String refresh = start();
+        awaitStatus(refresh, "SUCCEEDED");
+        assertCounts(refresh, 0, 1, 0, 0);
+        assertThat(assertBackfilledOaDates(issue, archiveDate, prior)).isEqualTo(note);
+        reopenBackfilledIssue(issue, changed);
+    }
+
+    private String assertBackfilledOaDates(String id, String date, String prior) throws Exception {
+        var detail = readHistoricalState(id, "CLOSED", date);
+        assertThat(detail.path("expectedCompletionDate").asText()).isEqualTo(date);
+        assertThat(detail.path("transitions")).isEmpty();
+        String description = detail.path("description").asText();
+        String line = "历史日期更新：实际完成日期更新为" + date + "（取自归档日期），预计完成日期更新为"
+                + date + "（取自归档日期），更新日期";
+        assertThat(description).startsWith(prior + "\n" + line).endsWith("，更新人：OA 验收");
+        assertThat(archivalFlag(id)).isNull();
+        assertThat(datesFilledFlag(id)).isEqualTo("true");
+        return description;
+    }
+
+    private void assertDateBackfillAudit(String id, String cutoff, String date) throws Exception {
+        String actor = value("SELECT id FROM t_user WHERE user_no='" + account + "'");
+        var audits = api("GET", "/system/security-audit?targetType=ISSUE&action=HISTORICAL_DATE&actorId=" + actor,
+                null, 200);
+        assertThat(audits.path("items")).hasSize(1);
+        var audit = audits.path("items").get(0);
+        assertThat(audit.path("action").asText()).isEqualTo("HISTORICAL_DATE");
+        assertThat(audit.path("targetId").textValue()).isEqualTo(id);
+        var summary = audit.path("metadata");
+        assertThat(summary.path("cutoffDate").asText()).isEqualTo(cutoff);
+        for (String field : List.of("actual", "expected")) {
+            assertThat(summary.path(field + "CompletionDateBefore").asText()).isEqualTo("—");
+            assertThat(summary.path(field + "CompletionDateAfter").asText()).isEqualTo(date);
+            assertThat(summary.path(field + "DateSource").asText()).isEqualTo("归档日期");
+        }
+    }
+
+    private void reopenBackfilledIssue(String id, Map<String, String> changed) throws Exception {
+        var update = JSON.createObjectNode().put("version", issueVersion(id)).put("status", "IN_PROGRESS")
+                .putNull("actualCompletionDate");
+        api("PUT", "/issues/" + id, update, 200);
+        readHistoricalState(id, "IN_PROGRESS", null);
+        assertThat(datesFilledFlag(id)).isNull();
+        assertThat(archivalFlag(id)).isNull();
+
+        changed.put("XIANGXMS", "重开后的 OA 内容变更");
+        changed.put("LIUCZT", "未归档");
+        changed.put("SHIJWCRQ", "2025-09-20");
+        changed.remove("GUIDRQ");
+        rows = List.of(changed);
+        awaitStatus(start(), "SUCCEEDED");
+        readHistoricalState(id, "RESOLVED", "2025-09-20");
+        assertThat(datesFilledFlag(id)).isNull();
+    }
+
+    private String datesFilledFlag(String id) throws Exception {
+        return value("SELECT JSON_EXTRACT(mapping_values,'$.historicalDatesFilled') FROM t_issue_oa_source WHERE issue_id=" + id);
+    }
+
+    private record DateSample(String actual, String expected, String required, String archived,
+                              String targetActual, String targetExpected, String actualSource, String expectedSource) { }
 
     private boolean enteredGate() throws Exception {
         return value("SELECT IS_USED_LOCK('" + tag + "entered')") != null;

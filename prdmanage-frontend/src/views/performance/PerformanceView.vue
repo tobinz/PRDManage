@@ -9,6 +9,7 @@ import { useBusinessList } from '../../composables/useBusinessList'
 import { useListState } from '../../composables/useListState'
 import { usePageReturn } from '../../composables/usePageReturn'
 import { useSessionStore } from '../../stores/session'
+import { formatAdjustmentScore } from '../performanceAdjustment/presentation'
 import PerformanceIssueDrawer from './PerformanceIssueDrawer.vue'
 import ScoreDetailDrawer from './ScoreDetailDrawer.vue'
 
@@ -100,7 +101,7 @@ onMounted(() => {
 
 <template>
   <div class="actions page-actions performance-toolbar">
-    <p class="muted">按当前工单归属、状态及有效关闭日期实时回算</p>
+    <p class="muted">按当前工单归属、实际完成日期及统计截止日实时回算</p>
     <button v-if="canExport" class="button" type="button" @click="exportOpen = true">导出</button>
   </div>
   <ListFilters @query="apply()" @reset="apply(defaults)">
@@ -123,6 +124,8 @@ onMounted(() => {
           <th scope="col" class="table-name">人员</th>
           <th v-for="metric in performanceMetrics" :key="metric.key" scope="col" class="performance-number">{{ metric.label }}</th>
           <th scope="col" class="performance-number">考核得分</th>
+          <th scope="col" class="performance-number">绩效调整</th>
+          <th scope="col" class="performance-number">最终得分</th>
         </tr>
       </thead>
       <tbody>
@@ -140,6 +143,12 @@ onMounted(() => {
             <button class="text-button performance-link" type="button"
               :aria-label="`${row.displayName} 考核得分 ${row.score.toFixed(1)}`"
               @click="showScore(row)">{{ row.score.toFixed(1) }}</button>
+          </td>
+          <td class="performance-number">{{ formatAdjustmentScore(row.adjustmentScore) }}</td>
+          <td class="performance-number">
+            <button class="text-button performance-link performance-final" type="button"
+              :aria-label="`${row.displayName} 最终得分 ${row.finalScore.toFixed(1)}`"
+              @click="showScore(row)">{{ row.finalScore.toFixed(1) }}</button>
           </td>
         </tr>
       </tbody>
@@ -159,9 +168,10 @@ onMounted(() => {
 .performance-toolbar p { margin: 0; }
 .performance-inactive { align-self: end; }
 .performance-inactive .form-check { min-height: 36px; }
-.performance-table { min-width: 740px; }
+.performance-table { min-width: 980px; }
 .performance-table .table-name { width: 190px; max-width: 210px; }
 .performance-table small { display: block; margin-top: 3px; }
 .performance-number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .performance-link { min-height: 28px; }
+.performance-final { font-weight: 700; }
 </style>

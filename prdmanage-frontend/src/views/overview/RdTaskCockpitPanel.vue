@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { overviewApi, type ProjectFilter, type RdTaskMetric } from '../../api/overview'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import type { EntityId } from '../../utils/decimalString'
 import CockpitTrendFilters from './CockpitTrendFilters.vue'
 import IssueMonthlyChart from './IssueMonthlyChart.vue'
 import IssueOverdueChart from './IssueOverdueChart.vue'
@@ -8,7 +9,7 @@ import { cockpitRdTaskMetricLink } from './navigation'
 import { useCockpitOwnerTrends } from './useCockpitOwnerTrends'
 
 const props = defineProps<{ project?: ProjectFilter; from: string; refreshKey: number }>()
-const emit = defineEmits<{ forbidden: []; invalidProject: [] }>()
+const emit = defineEmits<{ person: [id: EntityId]; forbidden: []; invalidProject: [] }>()
 const { metrics, selection, includeInactive, loading, failure, ownerIds, ownerOptions, ownerLabels,
   load, changeSelection, changeInactive } = useCockpitOwnerTrends(props, overviewApi.rdTaskMetrics,
   () => emit('forbidden'), () => emit('invalidProject'))
@@ -53,9 +54,10 @@ const labels: Record<RdTaskMetric, string> = {
             <tbody>
               <tr v-for="row in metrics.byOwner" :key="row.ownerId ?? 'unassigned'">
                 <td class="table-name">
-                  <RouterLink class="text-button" :to="cockpitRdTaskMetricLink('uncompletedCount', metrics.businessDate, project, from, row)">
+                  <button v-if="row.ownerId" type="button" class="text-button" @click="emit('person', row.ownerId)">
                     {{ row.displayName }}
-                  </RouterLink>
+                  </button>
+                  <span v-else class="overview-owner-name">{{ row.displayName }}</span>
                   <small v-if="row.userNo">{{ row.userNo }}</small>
                 </td>
                 <td v-for="(label, key) in labels" :key="key">

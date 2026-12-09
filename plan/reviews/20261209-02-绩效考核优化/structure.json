@@ -1,0 +1,20 @@
+{
+  "plan": "/Users/software/PRDManage/plan/plan-20261209-02-绩效考核优化.md",
+  "shape": "document",
+  "repo": "/Users/software/PRDManage",
+  "stats": {
+    "lines": 276,
+    "headings": 20,
+    "stages": 0,
+    "tasks": 7,
+    "acceptance_items": 7
+  },
+  "errors": [],
+  "warnings": [
+    {
+      "code": "W007",
+      "message": "1 处模糊授权（按需/必要时/如需要），需确认是否已界定边界",
+      "line": 86
+    }
+  ]
+}

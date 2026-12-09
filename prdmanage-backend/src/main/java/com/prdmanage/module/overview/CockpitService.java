@@ -103,7 +103,7 @@ class CockpitService {
         var current = issueReader.current(query, scope, businessDate);
         var series = issueSeries(query, scope, selection, ownerNames, businessDate, current.overdue());
         return new IssueMetrics(now, businessDate, superOverdueDays, current.overdue(), current.superOverdue(),
-                current.monthCompleted(), current.unresolvedCount(), current.openCount(),
+                current.monthCompleted(), current.unresolvedCount(), current.unresolvedOverdueCount(), current.openCount(),
                 issueReader.byOwner(query, scope, businessDate), issueReader.ownerOptions(query, scope, selection.includeInactive()),
                 issueReader.missingEndDateCount(query, scope, owner), series.getFirst().points(), series,
                 monthlyTrend.load(query, scope, "scoped_issues", owner, businessDate));
@@ -120,9 +120,10 @@ class CockpitService {
         var query = query(user, now).put("ownerIds", selection.ownerIds());
         String scope = CockpitSql.presalesScope(query, project);
         String owner = PresalesCockpitReader.ownerFilter(selection);
-        var current = presalesReader.summary(query, scope);
+        var current = presalesReader.metricsSummary(query, scope, businessDate);
         var series = presalesSeries(query, scope, selection, names, businessDate, current.incomplete());
         return new PresalesMetrics(now, businessDate, current.total(), current.incomplete(),
+                current.monthTotal(), current.monthCompleted(),
                 presalesReader.byOwner(query, scope, businessDate),
                 presalesReader.ownerOptions(query, scope, selection.includeInactive()),
                 presalesReader.missingEndDateCount(query, scope, owner), series,

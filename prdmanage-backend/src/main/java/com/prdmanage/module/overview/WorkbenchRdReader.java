@@ -31,7 +31,7 @@ class WorkbenchRdReader {
                     COUNT(CASE WHEN %s THEN 1 END) overdue_count
                   FROM scoped_rd_tasks t GROUP BY t.project_id
                 )
-                SELECT r.id,r.project_no,r.name,r.status,u.display_name manager_name,r.planned_end_date,
+                SELECT r.id,r.project_no,r.name,r.status,r.manager_id,u.display_name manager_name,r.planned_end_date,
                   COALESCE(p.task_count,0) task_count,COALESCE(p.completed_count,0) completed_count,
                   COALESCE(p.uncompleted_count,0) uncompleted_count,COALESCE(p.overdue_count,0) overdue_count
                 FROM rd_projects r

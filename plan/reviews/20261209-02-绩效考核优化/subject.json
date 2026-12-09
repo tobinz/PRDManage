@@ -1,0 +1,20 @@
+{
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "state": "present",
+      "sha256": "fb0eb9743c4a68a9ee13400482f5ceb6deab8eb2ca191a988401cb9a43bc0856"
+    },
+    {
+      "path": "plan/plan-20261209-02-绩效考核优化.md",
+      "state": "present",
+      "sha256": "0afee5fdf4fe6870e4c8e44d146d1f5d8971d7afcd5d3af60a2efda67a47f32e"
+    },
+    {
+      "path": "prompt/prompt-20261209-02-绩效考核优化.md",
+      "state": "present",
+      "sha256": "de4546e29b08400bfc302f05b07c3455806de5479c90fff5251e9edaa76a3be1"
+    }
+  ],
+  "git": null
+}

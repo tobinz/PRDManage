@@ -129,11 +129,12 @@ class IssueCockpitIntegrationTest {
         assertThat(summary.path("businessDate").asText()).isEqualTo(DAY.toString());
         assertThat(summary.path("superOverdueDays").asInt()).isEqualTo(7);
         assertThat(summary.path("overdue").asInt()).isEqualTo(4);
+        assertThat(summary.path("unresolvedOverdueCount").asInt(-1)).isEqualTo(3);
         assertThat(summary.path("superOverdue").asInt()).isEqualTo(2);
         assertThat(summary.path("missingEndDateCount").asInt()).isOne();
-        assertOwner(summary, ALICE, "CK-ALICE", 2, 0);
-        assertOwner(summary, BOB, "CK-BOB", 2, 1);
-        assertOwner(summary, null, null, 1, 1);
+        assertOwner(summary, ALICE, "CK-ALICE", 2, 0, 1);
+        assertOwner(summary, BOB, "CK-BOB", 2, 1, 2);
+        assertOwner(summary, null, null, 1, 1, 1);
         assertThat(strings(summary.path("ownerOptions"), "userNo")).containsExactly("CK-ALICE", "CK-BOB");
         assertDaily(summary.path("daily"));
 
@@ -149,6 +150,7 @@ class IssueCockpitIntegrationTest {
         assertThat(unassigned.path("missingEndDateCount").asInt()).isOne();
         var empty = get("issue-metrics", "?projectType=RD_PROJECT&projectId=" + EMPTY, adminToken, 200);
         assertThat(empty.path("overdue").asInt()).isZero();
+        assertThat(empty.path("unresolvedOverdueCount").asInt(-1)).isZero();
         assertThat(empty.path("daily").size()).isEqualTo(30);
         assertThat(empty.path("monthly").size()).isEqualTo(12);
         assertThat(strings(empty.path("daily"), "overdue")).containsOnly("0");
@@ -165,7 +167,7 @@ class IssueCockpitIntegrationTest {
             var summary = get("issue-metrics", "", adminToken, 200);
             assertOwnerCounts(summary, ALICE, 0, 1, 2);
             assertOwnerCounts(summary, BOB, 2, 3, 3);
-            assertOwner(summary, RETIRED, "CK-RETIRED", 0, 0);
+            assertOwner(summary, RETIRED, "CK-RETIRED", 0, 0, 0);
             assertOwnerCounts(summary, RETIRED, 3, 1, 2);
             assertThat(strings(summary.path("ownerOptions"), "userNo")).containsExactly("CK-ALICE", "CK-BOB");
             assertThat(strings(summary.path("ownerOptions"), "status")).containsOnly("ACTIVE");
@@ -199,9 +201,11 @@ class IssueCockpitIntegrationTest {
         var summary = get("issue-metrics", "?projectType=RD_PROJECT&projectId=" + EMPTY, adminToken, 200);
         var filters = Map.of("overdue", "status=&overdue=true", "superOverdue", "status=&superOverdue=true",
                 "monthCompleted", "status=RESOLVED,CLOSED&completedFrom=" + DAY.withDayOfMonth(1) + "&completedTo=" + DAY,
-                "unresolvedCount", "status=UNASSIGNED,IN_PROGRESS", "openCount", "status=UNASSIGNED,IN_PROGRESS,RESOLVED");
+                "unresolvedCount", "status=UNASSIGNED,IN_PROGRESS",
+                "unresolvedOverdueCount", "status=UNASSIGNED,IN_PROGRESS&overdue=true",
+                "openCount", "status=UNASSIGNED,IN_PROGRESS,RESOLVED");
         var expected = Map.of("overdue", 1, "superOverdue", 1, "monthCompleted", completed,
-                "unresolvedCount", unresolved, "openCount", 1);
+                "unresolvedCount", unresolved, "unresolvedOverdueCount", unresolved, "openCount", 1);
         for (var entry : filters.entrySet()) {
             String metric = entry.getKey();
             String query = "?rdProjectId=" + EMPTY + "&" + entry.getValue();
@@ -440,6 +444,47 @@ class IssueCockpitIntegrationTest {
     }
 
     @Test
+    void drillsFromWorkbenchIssuePeriodCountsByCurrentOwner() throws Exception {
+        var periods = workbenchIssues("", adminToken, 200).path("periods");
+        assertIssuePeriodDrills(periods.path("month"), DAY.withDayOfMonth(1));
+        assertIssuePeriodDrills(periods.path("year"), DAY.withDayOfYear(1));
+    }
+
+    private void assertIssuePeriodDrills(JsonNode period, LocalDate start) throws Exception {
+        var rows = period.path("byOwner");
+        assertThat(rows).hasSize(3);
+        assertThat(unassigned(rows).path("displayName").asText()).isEqualTo("未分派");
+        for (var row : rows) {
+            var owner = row.path("userId");
+            String query = "?proposedFrom=" + start + "&proposedTo=" + DAY
+                    + (owner.isNull() ? "&unassignedOwner=true" : "&ownerId=" + owner.asText());
+            int completed = row.path("completedCount").asInt(-1);
+            int incomplete = row.path("incompleteCount").asInt(-1);
+            assertThat(issueTotal(query + "&status=")).as(query + " total").isEqualTo(completed + incomplete);
+            assertThat(issueTotal(query + "&status=RESOLVED,CLOSED")).as(query + " completed").isEqualTo(completed);
+            assertThat(issueTotal(query + "&status=UNASSIGNED,IN_PROGRESS")).as(query + " incomplete").isEqualTo(incomplete);
+        }
+    }
+
+    @Test
+    void returnsActiveRdProjectManagerIdAsDecimalString() throws Exception {
+        var project = jdbc.sql("UPDATE t_rd_project SET manager_id=:managerId WHERE id=:id").param("id", RD);
+        try {
+            project.param("managerId", ALICE).update();
+            var request = base("/api/workbench/rd").header("Authorization", "Bearer " + adminToken).GET().build();
+            var projects = send(request, 200).path("activeProjects");
+            var managed = find(projects, "id", RD);
+            assertThat(managed.path("managerId").textValue()).isEqualTo(Long.toString(ALICE));
+            assertThat(managed.path("managerName").asText()).isEqualTo("同名验收工程师");
+            var unmanaged = find(projects, "id", RD_RISK);
+            assertThat(unmanaged.path("managerId").isNull()).isTrue();
+            assertThat(unmanaged.path("managerName").isNull()).isTrue();
+        } finally {
+            project.param("managerId", (Long) null).update();
+        }
+    }
+
+    @Test
     void workbenchRecentUsesOwnerPriorityAndStablePagination() throws Exception {
         jdbc.sql("""
                 UPDATE t_issue i
@@ -617,7 +662,8 @@ class IssueCockpitIntegrationTest {
         }
     }
 
-    private void assertOwner(JsonNode summary, Long id, String code, int overdue, int superOverdue) {
+    private void assertOwner(JsonNode summary, Long id, String code, int overdue, int superOverdue,
+                             int unresolvedOverdue) {
         var row = StreamSupport.stream(summary.path("byOwner").spliterator(), false)
                 .filter(owner -> id == null ? owner.path("ownerId").isNull()
                         : owner.path("ownerId").isTextual() && owner.path("ownerId").asText().equals(id.toString()))
@@ -626,6 +672,7 @@ class IssueCockpitIntegrationTest {
         assertThat(row.path("userNo").asText(null)).isEqualTo(code);
         assertThat(row.path("overdue").asInt()).isEqualTo(overdue);
         assertThat(row.path("superOverdue").asInt()).isEqualTo(superOverdue);
+        assertThat(row.path("unresolvedOverdueCount").asInt(-1)).isEqualTo(unresolvedOverdue);
     }
 
     private void assertOwnerCounts(JsonNode summary, long id, int completed, int unresolved, int open) {

@@ -33,7 +33,7 @@ function changeSize(size: number) {
             <tr>
               <th scope="col" class="table-title">工单</th><th scope="col" class="table-status">状态</th>
               <th scope="col" class="table-date">申请日期</th><th scope="col" class="table-date">预计完成日期</th>
-              <th scope="col" class="table-date">有效关闭日期</th><th scope="col" class="table-days">逾期天数</th>
+              <th scope="col" class="table-date">实际完成日期</th><th scope="col" class="table-days">逾期天数</th>
             </tr>
           </thead>
           <tbody>
@@ -45,7 +45,7 @@ function changeSize(size: number) {
               <td><BusinessStatus :status="item.status" :labels="issueStatuses" /></td>
               <td class="table-date">{{ item.proposedOn }}</td>
               <td class="table-date">{{ item.expectedCompletionDate ?? '—' }}</td>
-              <td class="table-date">{{ item.effectiveCloseDate ?? '—' }}</td>
+              <td class="table-date">{{ item.actualCompletionDate ?? '—' }}</td>
               <td class="table-days">{{ item.overdueDays }}</td>
             </tr>
           </tbody>

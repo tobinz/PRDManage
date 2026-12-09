@@ -1,5 +1,6 @@
 package com.prdmanage.module.issue;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,7 +23,9 @@ class OaIssueSourceMapper {
 
     record Mapping(Long proposedBy, LocalDate proposedOn, boolean proposerFallback, boolean dateFallback,
                    Long projectId, String solutionHtml, WorkOrderFields fields, List<Long> ownerIds,
-                   boolean ownersConfirmed, boolean productConfirmed, boolean historicalClosed, String closeNote) {
+                   boolean ownersConfirmed, boolean productConfirmed,
+                   @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean historicalClosed, String closeNote,
+                   @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean historicalDatesFilled) {
         static final Mapping EMPTY = new Mapping(null, null, false, false, null, null, WorkOrderFields.EMPTY,
                 List.of(), false, false, false);
 
@@ -35,23 +38,23 @@ class OaIssueSourceMapper {
                 Long projectId, String solutionHtml, WorkOrderFields fields, List<Long> ownerIds,
                 boolean ownersConfirmed, boolean productConfirmed, boolean historicalClosed) {
             this(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml, fields,
-                    ownerIds, ownersConfirmed, productConfirmed, historicalClosed, null);
+                    ownerIds, ownersConfirmed, productConfirmed, historicalClosed, null, false);
         }
 
         Mapping withOwners(List<Long> ids, boolean confirmed) {
             return new Mapping(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml,
-                    fields, ids, confirmed, productConfirmed, historicalClosed, closeNote);
+                    fields, ids, confirmed, productConfirmed, historicalClosed, closeNote, historicalDatesFilled);
         }
 
         Mapping withExpectedCompletionDate(LocalDate date) {
             return new Mapping(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml,
                     fields.withExpectedCompletionDate(date), ownerIds, ownersConfirmed, productConfirmed, historicalClosed,
-                    closeNote);
+                    closeNote, historicalDatesFilled);
         }
 
         Mapping withCloseNote(String note) {
             return new Mapping(proposedBy, proposedOn, proposerFallback, dateFallback, projectId, solutionHtml,
-                    fields, ownerIds, ownersConfirmed, productConfirmed, historicalClosed, note);
+                    fields, ownerIds, ownersConfirmed, productConfirmed, historicalClosed, note, historicalDatesFilled);
         }
     }
     record LegacyDefaults(Long proposedBy, LocalDate proposedOn) {}
@@ -237,8 +240,19 @@ class OaIssueSourceMapper {
 
     void clearHistoricalClosed(long issueId) {
         jdbc.sql("""
-                UPDATE t_issue_oa_source SET mapping_values=JSON_REMOVE(mapping_values, '$.historicalClosed')
-                WHERE issue_id=:id AND JSON_CONTAINS_PATH(mapping_values, 'one', '$.historicalClosed')
+                UPDATE t_issue_oa_source
+                SET mapping_values=JSON_REMOVE(mapping_values, '$.historicalClosed', '$.historicalDatesFilled')
+                WHERE issue_id=:id
+                  AND JSON_CONTAINS_PATH(mapping_values, 'one', '$.historicalClosed', '$.historicalDatesFilled')
+                """).param("id", issueId).update();
+    }
+
+    void markHistoricalDatesFilled(long issueId) {
+        jdbc.sql("""
+                UPDATE t_issue_oa_source
+                SET mapping_values=JSON_SET(COALESCE(mapping_values, JSON_OBJECT()),
+                    '$.historicalDatesFilled', CAST('true' AS JSON))
+                WHERE issue_id=:id
                 """).param("id", issueId).update();
     }
 

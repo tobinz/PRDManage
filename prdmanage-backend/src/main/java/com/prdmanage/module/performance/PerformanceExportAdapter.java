@@ -13,7 +13,8 @@ import org.springframework.stereotype.Component;
 class PerformanceExportAdapter implements ExportAdapter {
 
     private static final List<String> HEADERS = List.of("人员", "登录账号", "所属部门", "当月申请数量", "延续数量",
-            "总任务数量", "当月完成数量", "逾期完成数量", "当月未完成数量", "考核得分");
+            "总任务数量", "当月完成数量", "逾期完成数量", "当月未完成数量", "逾期未完成数量", "考核得分",
+            "绩效调整", "最终得分");
     private final PerformanceService service;
 
     PerformanceExportAdapter(PerformanceService service) {
@@ -40,7 +41,7 @@ class PerformanceExportAdapter implements ExportAdapter {
         var person = row.person();
         return List.of(person.displayName(), person.userNo(), person.departmentName(), row.appliedCount(),
                 row.carriedOverCount(), row.totalCount(), row.completedCount(), row.overdueCompletedCount(),
-                row.incompleteCount(), row.score());
+                row.incompleteCount(), row.overdueIncompleteCount(), row.score(), row.adjustmentScore(), row.finalScore());
     }
 
     private static String text(JsonNode query, String name, int maxLength) {

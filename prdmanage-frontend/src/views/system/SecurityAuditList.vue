@@ -12,6 +12,7 @@ const targets: Record<string, string> = {
   USER: '人员', ROLE: '角色', DEPARTMENT: '部门', DICTIONARY: '字典', DICTIONARY_ITEM: '字典项',
   RD_PROJECT: '研发项目', RD_TASK: '研发任务', RD_TASK_PACKAGE: '研发任务包', RD_PROJECT_MEMBER: '研发项目成员',
   ISSUE: '需求与 Bug', PRESALES_SUPPORT: '售前技术支持', INTEGRATION_PROJECT: '集成项目',
+  PERFORMANCE_ADJUSTMENT: '绩效调整',
   INTEGRATION_TASK: '交付任务', INTEGRATION_CONTACT: '项目联系人', INSTALLED_DEVICE: '安装设备',
   HARDWARE_PRODUCT: '硬件产品', SOFTWARE_PRODUCT: '软件产品', DEVICE_MODEL: '设备型号',
   DOCUMENT: '文档', COMMENT: '评论', EXPORT: '表格导出', FILE: '文件',
@@ -25,11 +26,17 @@ const actions: Record<string, string> = {
   GANTT_PRINT_REQUESTED: '甘特图打印已发起', CLEANUP_REQUESTED: '手动文件清理已受理',
   START: '启动', 'RD_PROJECT_IMPORT_RUN/START': '启动研发导入',
   IMPORT_RECALCULATE: '导入后重算项目日期', COMPLETE: '完成', CANCEL: '取消',
+  HISTORICAL_STATUS: '历史状态更新', HISTORICAL_DATE: '历史日期更新',
 }
 const metadataKeys: Record<string, string> = {
   changedFields: '变更字段', statusBefore: '变更前状态', statusAfter: '变更后状态', objectType: '关联对象',
   objectId: '关联对象编号', runId: '批次编号', changeKinds: '变更类型', resource: '资源', format: '格式',
   scope: '导出范围', rowCount: '行数', packageId: '任务包编号',
+  cutoffDate: '更新截止日期',
+  actualCompletionDateBefore: '更新前实际完成日期', actualCompletionDateAfter: '更新后实际完成日期',
+  actualDateSource: '实际完成日期取值来源',
+  expectedCompletionDateBefore: '更新前预计完成日期', expectedCompletionDateAfter: '更新后预计完成日期',
+  expectedDateSource: '预计完成日期取值来源',
 }
 const values: Record<string, string> = {
   employmentStatus: '在职状态', hireDate: '入职日期', departureDate: '离职日期', IN_SERVICE: '在职', LEFT: '离职',
@@ -45,7 +52,8 @@ function actionLabel(row: AuditRow) {
   const key = `${row.targetType}/${row.action}`
   return Object.hasOwn(actions, key) ? actions[key] : label(actions, row.action)
 }
-function metadataText(key: string, data: AuditRow['metadata'][string]) {
+function metadataText(key: string, data: AuditRow['metadata'][string] | null) {
+  if (data == null || data === '') return '—'
   const names = key === 'objectType' ? targets : values
   return Array.isArray(data) ? data.map(value => label(names, value)).join('、') : label(names, String(data))
 }

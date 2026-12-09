@@ -1,0 +1,15 @@
+{
+  "files": [
+    {
+      "path": "plan/plan-20261209-01-工作台优化.md",
+      "state": "present",
+      "sha256": "f129342dc6a980a635cd4e724ad57c78c0d55e8d44acdf199fab0972c3fe0624"
+    },
+    {
+      "path": "prompt/prompt-20261209-01-工作台优化.md",
+      "state": "present",
+      "sha256": "2b408bbc9c63c067b93762f925c1bc80ac9bdbb4687a70a6f50696f2edb31ff8"
+    }
+  ],
+  "git": null
+}

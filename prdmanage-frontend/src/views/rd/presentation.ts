@@ -63,7 +63,7 @@ export function idFrom(value: LocationQueryValue | LocationQueryValue[] | undefi
 export function returnPath(value: LocationQueryValue | LocationQueryValue[] | undefined, fallback: string) {
   if (typeof value !== 'string' || value.includes('\\')) return fallback
   const workspace = /^\/(?:\?|$)/.test(value)
-  const supported = /^\/(?:rd-projects|tasks|issues|presales-supports|workbench|cockpit|analytics|performance|inbox|products|software-products|device-models|integration-projects|integration-tasks|documents|comment-center|system)(?:\/|\?|$)/.test(value)
+  const supported = /^\/(?:rd-projects|tasks|issues|presales-supports|workbench|cockpit|analytics|performance|performance-adjustments|inbox|products|software-products|device-models|integration-projects|integration-tasks|documents|comment-center|system)(?:\/|\?|$)/.test(value)
   return workspace || supported ? value : fallback
 }
 
@@ -75,6 +75,8 @@ export function objectBackLabel(from: string, fallback: string) {
   if (path === '/documents') return '返回文档中心'
   if (path === '/analytics') return '返回统计分析'
   if (path === '/performance') return '返回绩效考核'
+  if (path === '/performance-adjustments') return '返回绩效调整'
+  if (/^\/performance-adjustments\/[1-9]\d*$/.test(path ?? '')) return '返回绩效调整详情'
   if (path === '/system/users') return '返回用户管理'
   if (/^\/system\/users\/[1-9]\d*$/.test(path ?? '')) return '返回用户详情'
   if (path === '/system/roles') return '返回角色管理'

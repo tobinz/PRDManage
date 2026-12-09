@@ -40,6 +40,8 @@ class IssueCockpitReader {
               COUNT(CASE WHEN i.status IN ('RESOLVED','CLOSED') AND i.completion_date BETWEEN :monthStart AND :day
                 THEN 1 END) month_completed,
               COUNT(CASE WHEN i.status IN ('UNASSIGNED','IN_PROGRESS') THEN 1 END) unresolved_count,
+              COUNT(CASE WHEN i.status IN ('UNASSIGNED','IN_PROGRESS') AND i.expected_completion_date<:day
+                THEN 1 END) unresolved_overdue_count,
               COUNT(CASE WHEN i.status IN ('UNASSIGNED','IN_PROGRESS','RESOLVED') THEN 1 END) open_count
             """.formatted(CockpitSql.openOverdue());
     static final String OWNER_SUMMARY = """

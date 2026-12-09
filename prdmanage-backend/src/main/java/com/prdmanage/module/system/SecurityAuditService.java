@@ -31,6 +31,8 @@ class SecurityAuditService {
     private static final Set<String> EMPLOYMENT_FIELDS = Set.of("employmentStatus", "hireDate", "departureDate");
     private static final Set<String> EMPLOYMENT_STATES = Set.of("IN_SERVICE", "LEFT");
     private static final Set<String> CHANGE_KINDS = Set.of("OWNERS", "SOURCE", "REVIEW_FLAGS");
+    private static final Set<String> HISTORICAL_DATE_SOURCES = Set.of(
+            "实际完成日期", "预计完成日期", "要求完成日期", "归档日期", "申请日期");
     private static final Set<String> EXPORT_FORMATS = Set.of("CSV", "XLSX");
     private static final Set<String> EXPORT_SCOPES = Set.of("CURRENT_PAGE", "FILTERED_ALL");
     private static final Set<String> GANTT_FORMATS = Set.of("PNG", "PDF");
@@ -78,7 +80,11 @@ class SecurityAuditService {
                 if (Set.of("CREATE", "UPDATE", "DELETE").contains(row.action())) projectComment(data, source);
             }
             case "ISSUE", "PRESALES_SUPPORT" -> {
-                if (Set.of("CREATE", "OA_UPDATE").contains(row.action())) projectOa(data, source, row.targetType());
+                if ("ISSUE".equals(row.targetType()) && "HISTORICAL_DATE".equals(row.action())) {
+                    projectHistoricalDates(data, source);
+                } else if (Set.of("CREATE", "OA_UPDATE").contains(row.action())) {
+                    projectOa(data, source, row.targetType());
+                }
             }
             case "EXPORT" -> {
                 if ("EXPORT_REQUESTED".equals(row.action())) projectExport(data, source);
@@ -123,6 +129,19 @@ class SecurityAuditService {
         data.put("runId", runId);
         var kinds = list(source, "changeKinds", CHANGE_KINDS);
         if (!kinds.isEmpty()) data.put("changeKinds", kinds);
+    }
+
+    private static void projectHistoricalDates(Map<String, Object> data, JsonNode source) {
+        text(data, source, "cutoffDate", DATE.asMatchPredicate());
+        for (String field : List.of("actual", "expected")) {
+            String sourceKey = field + "DateSource";
+            if (!HISTORICAL_DATE_SOURCES.contains(source.path(sourceKey).asText(""))) continue;
+            String beforeKey = field + "CompletionDateBefore";
+            if (source.path(beforeKey).isNull()) data.put(beforeKey, "—");
+            else text(data, source, beforeKey, DATE.asMatchPredicate());
+            text(data, source, field + "CompletionDateAfter", DATE.asMatchPredicate());
+            text(data, source, sourceKey, HISTORICAL_DATE_SOURCES::contains);
+        }
     }
 
     private static void projectExport(Map<String, Object> data, JsonNode source) {

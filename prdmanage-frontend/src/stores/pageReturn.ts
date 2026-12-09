@@ -102,6 +102,7 @@ export const usePageReturnStore = defineStore('pageReturn', () => {
   let path = ''
   let retainedListPath = ''
   let pending: Restoration | undefined
+  let explicitReturn: { from: string; to: string } | undefined
   let stop: (() => void) | undefined
   let frame = 0
   let layout = 0
@@ -170,6 +171,18 @@ export const usePageReturnStore = defineStore('pageReturn', () => {
     return snapshot && snapshot.expires > Date.now() ? snapshot.source : undefined
   }
 
+  async function returnTo(router: Router, target: string) {
+    const to = resolvePageSource(router, target)
+    if (!to) return
+    const departure = { from: router.currentRoute.value.fullPath, to }
+    explicitReturn = departure
+    try {
+      await router.push(to)
+    } finally {
+      if (explicitReturn === departure) explicitReturn = undefined
+    }
+  }
+
   function rememberVisit(index: number) {
     if (!Number.isInteger(index)) return
     historyVisits.delete(index)
@@ -215,12 +228,14 @@ export const usePageReturnStore = defineStore('pageReturn', () => {
     snapshots.clear()
     historyVisits.clear()
     retainedListPath = ''
+    explicitReturn = undefined
     visit = ++serial
     finish()
   }
 
   return {
-    clear, capture, enter, incoming, restoreHistory, registerDrawer, markLoading,
+    clear, capture, enter, incoming, restoreHistory, registerDrawer, markLoading, returnTo,
+    isExplicitReturn: (from: string, to: string) => explicitReturn?.from === from && explicitReturn.to === to,
     isRestoring: (target: string) => retainedListPath === target,
     preserves: (target: string) => pending?.path === target,
   }
@@ -234,7 +249,8 @@ export function installPageReturn(router: Router, store: Store) {
   const arrivals = new WeakMap<RouteLocationNormalized, Arrival>()
 
   router.beforeEach((to, from) => {
-    const explicit = click?.from === from.fullPath && click.to === to.fullPath && click.explicit
+    const explicit = store.isExplicitReturn(from.fullPath, to.fullPath)
+      || (click?.from === from.fullPath && click.to === to.fullPath && click.explicit)
     const ordinary = click?.from === from.fullPath && click.to === to.fullPath && click.ordinary
     const historyMove = window.history.state?.position !== lastPosition
     const linked = to.query.from !== undefined && to.query.from !== from.query.from

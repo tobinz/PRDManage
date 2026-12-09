@@ -130,6 +130,21 @@
         "scope_config": "预留的可选数据范围配置，当前以范围编码判定"
       }
     },
+    "t_performance_adjustment": {
+      "module": "组织与系统",
+      "description": "月度绩效调整记录",
+      "columns": {
+        "user_id": "被调整责任人的人员 ID",
+        "assessment_month": "考核月份（yyyyMM）",
+        "module_type": "考核模块，区分需求与 Bug、售前技术支持、研发项目与其他",
+        "business_id": "关联业务记录 ID，其他类为空",
+        "business_key": "关联业务唯一键，其他类固定为 0",
+        "adjustment_score": "调整分值，正数加分、负数扣分",
+        "description": "调整说明",
+        "adjusted_by": "登记或最近修改的操作人 ID",
+        "adjusted_on": "登记或最近修改的业务日期（北京时间）"
+      }
+    },
     "t_dictionary": {
       "module": "组织与系统",
       "description": "数据字典",

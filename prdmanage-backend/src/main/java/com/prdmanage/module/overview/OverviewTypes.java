@@ -68,7 +68,7 @@ final class OverviewTypes {
     record WorkbenchPresales(Instant asOf, LocalDate businessDate, int openCount,
                              List<CurrentIssueOwner> currentByOwner, IssuePeriods periods,
                              List<IssueMonthly> monthly, PageResult<RecentPresales> recent) {}
-    record ActiveRdProject(long id, String projectNo, String name, String status, String managerName,
+    record ActiveRdProject(long id, String projectNo, String name, String status, Long managerId, String managerName,
                            LocalDate plannedEndDate, int taskCount, int completedCount, int uncompletedCount,
                            int overdueCount) {}
     record CurrentRdOwner(Long userId, String displayName, String userNo, int uncompletedCount, int overdueCount) {}
@@ -83,6 +83,7 @@ final class OverviewTypes {
     record HealthCount(int healthy, int attention, int highRisk, int total) {}
     record WarrantyCount(int projects, int devices) {}
     record PresalesCount(int total, int incomplete) {}
+    record PresalesSummary(int total, int incomplete, int monthTotal, int monthCompleted) {}
     record Metrics(TaskCount overdueTasks, IssueCount unassignedIssues, HealthCount rdProjectHealth,
                    WarrantyCount warranty90, PresalesCount presalesSupports) {}
     record LoadValues(int total, int overdue) {}
@@ -112,16 +113,17 @@ final class OverviewTypes {
     record Alerts(Instant asOf, LocalDate businessDate, List<String> enabledSources, AlertCounts counts,
                   PageResult<Alert> page, List<Owner> ownerOptions) {}
 
-    record IssueOverdue(int overdue, int superOverdue, int monthCompleted, int unresolvedCount, int openCount) {}
+    record IssueOverdue(int overdue, int superOverdue, int monthCompleted, int unresolvedCount,
+                        int unresolvedOverdueCount, int openCount) {}
     record IssueOwnerOverdue(Long ownerId, String displayName, String userNo, int overdue, int superOverdue,
-                             int monthCompleted, int unresolvedCount, int openCount) {}
+                             int monthCompleted, int unresolvedCount, int unresolvedOverdueCount, int openCount) {}
     record IssueOwnerOption(long userId, String displayName, String userNo, String status) {}
     record IssueDaily(LocalDate date, int overdue) {}
     record IssueDailySeries(String key, String label, List<IssueDaily> points) {}
     record IssueMonthly(String month, int count, String previousMonth, int previousCount,
                         LocalDate throughDate, LocalDate previousThroughDate) {}
     record IssueMetrics(Instant asOf, LocalDate businessDate, int superOverdueDays, int overdue, int superOverdue,
-                        int monthCompleted, int unresolvedCount, int openCount,
+                        int monthCompleted, int unresolvedCount, int unresolvedOverdueCount, int openCount,
                         List<IssueOwnerOverdue> byOwner, List<IssueOwnerOption> ownerOptions, int missingEndDateCount,
                         List<IssueDaily> daily, List<IssueDailySeries> dailySeries, List<IssueMonthly> monthly) {}
     record RdTaskOverdue(int overdue, int superOverdue, int monthCompleted, int inProgressCount, int uncompletedCount) {}
@@ -136,6 +138,7 @@ final class OverviewTypes {
     record PresalesDaily(LocalDate date, int incomplete) {}
     record PresalesDailySeries(String key, String label, List<PresalesDaily> points) {}
     record PresalesMetrics(Instant asOf, LocalDate businessDate, int total, int incomplete,
+                           int monthTotal, int monthCompleted,
                            List<PresalesOwnerMetrics> byOwner, List<IssueOwnerOption> ownerOptions,
                            int missingEndDateCount, List<PresalesDailySeries> dailySeries, List<IssueMonthly> monthly) {}
 }

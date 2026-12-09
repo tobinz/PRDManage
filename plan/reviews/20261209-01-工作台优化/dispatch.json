@@ -1,0 +1,9 @@
+{
+  "dispatcher": "/root",
+  "agent": "/root/review",
+  "tool": "collaboration.spawn_agent",
+  "role": "ewan-plan-reviewer",
+  "run_id": "workbench-20261209-review1",
+  "subject_plan": "plan/plan-20261209-01-工作台优化.md",
+  "sha256": "f129342dc6a980a635cd4e724ad57c78c0d55e8d44acdf199fab0972c3fe0624"
+}

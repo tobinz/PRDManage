@@ -236,6 +236,7 @@ class IssueService {
         var now = clock.utcDateTime();
         var edits = lifecycle(actor, current, input, target, now);
         issues.update(current, values, edits, now);
+        clearHistoricalFlagsOnReopen(actor, current, target);
         boolean confirmType = current.type() != values.type() || Boolean.TRUE.equals(input.confirmOaType());
         var beforeProduct = OaIssueSourceMapper.Product.current(current);
         var afterProduct = new OaIssueSourceMapper.Product(links.productId(), links.deviceModelId(), links.softwareProductId());
@@ -250,11 +251,15 @@ class IssueService {
         var now = clock.utcDateTime();
         var edits = lifecycle(actor, current, input, target, now);
         issues.updateLifecycle(current, edits, now);
+        clearHistoricalFlagsOnReopen(actor, current, target);
+        recordEdit(actor, current, edits, now);
+        return loadDetail(actor, current.id());
+    }
+
+    private void clearHistoricalFlagsOnReopen(CurrentUser actor, Stored current, Status target) {
         if (actor.systemAdmin() && current.status() == Status.CLOSED && target != Status.CLOSED && current.hasOaSource()) {
             oaSources.clearHistoricalClosed(current.id());
         }
-        recordEdit(actor, current, edits, now);
-        return loadDetail(actor, current.id());
     }
 
     private IssueLifecycleEdits lifecycle(CurrentUser actor, Stored current, Update input, Status target, LocalDateTime now) {

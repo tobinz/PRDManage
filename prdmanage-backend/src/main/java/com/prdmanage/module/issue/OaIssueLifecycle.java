@@ -25,6 +25,11 @@ record OaIssueLifecycle(Status status, LocalDate actualCompletionDate, LocalDate
     private record DateCandidate(Value<LocalDate> value, String source) {}
 
     static OaIssueLifecycle evaluate(Item item, Stored before, boolean historicalClosed, LocalDate fallbackProposedOn) {
+        return evaluate(item, before, historicalClosed, false, fallbackProposedOn);
+    }
+
+    static OaIssueLifecycle evaluate(Item item, Stored before, boolean historicalClosed, boolean historicalDatesFilled,
+                                    LocalDate fallbackProposedOn) {
         var archive = item.date("GUIDRQ");
         var actual = item.date("SHIJWCRQ");
         var engineers = item.engineers();
@@ -34,7 +39,7 @@ record OaIssueLifecycle(Status status, LocalDate actualCompletionDate, LocalDate
         }
         if (archive.invalid()) return preserve(before, true);
         if (archived(archive, archiveStatus)) {
-            return close(item, before, actual, archive.value(), fallbackProposedOn, engineers.invalid());
+            return close(item, before, actual, archive.value(), fallbackProposedOn, engineers.invalid(), historicalDatesFilled);
         }
         var previousClose = before == null ? null : before.closedOn();
         boolean invalidStatus = archiveStatus.invalid()
@@ -71,17 +76,29 @@ record OaIssueLifecycle(Status status, LocalDate actualCompletionDate, LocalDate
     }
 
     private static OaIssueLifecycle close(Item item, Stored before, Value<LocalDate> actual, LocalDate archive,
-                                          LocalDate fallbackProposedOn, boolean engineerConflict) {
-        var completion = firstCompletionDate(List.of(new DateCandidate(actual, "OA实际完成日期"),
-                new DateCandidate(item.date("YUJWCRQ"), "OA预计完成日期"),
-                new DateCandidate(item.date("YUJJCRQ"), "OA要求完成日期")));
+                                          LocalDate fallbackProposedOn, boolean engineerConflict, boolean historicalDatesFilled) {
+        var completion = completion(item, actual);
         var closure = archive == null ? closeWithoutArchive(item, completion, fallbackProposedOn)
                 : new DateChoice(archive, "OA归档日期", false);
         String note = "OA同步关闭日期说明：" + (archive == null ? "OA无归档日期，" : "")
                 + "取自" + closure.source() + "（" + closure.date() + "）";
         var resolvedOn = before == null || before.resolvedOn() == null ? actual.value() : before.resolvedOn();
-        return new OaIssueLifecycle(CLOSED, completion.date(), resolvedOn, closure.date(), true,
+        var completionDate = completion.date();
+        if (completionDate == null && historicalDatesFilled && before != null && before.status() == CLOSED) {
+            completionDate = before.actualCompletionDate();
+        }
+        return new OaIssueLifecycle(CLOSED, completionDate, resolvedOn, closure.date(), true,
                 engineerConflict || completion.conflict() || closure.conflict(), NoteAction.WRITE, note);
+    }
+
+    static boolean hasCompletionDate(Item item) {
+        return completion(item, item.date("SHIJWCRQ")).date() != null;
+    }
+
+    private static DateChoice completion(Item item, Value<LocalDate> actual) {
+        return firstCompletionDate(List.of(new DateCandidate(actual, "OA实际完成日期"),
+                new DateCandidate(item.date("YUJWCRQ"), "OA预计完成日期"),
+                new DateCandidate(item.date("YUJJCRQ"), "OA要求完成日期")));
     }
 
     private static DateChoice firstCompletionDate(List<DateCandidate> dates) {

@@ -55,6 +55,7 @@ class DatabaseViewerIntegrationTest {
     private static final long ADMIN = 8_780_100L;
     private static final int SAMPLE_COUNT = 12;
     private static final String SPECIAL_TITLE = "数据库验收 !%_' 文本";
+    private static final String ADJUSTMENT = "PERFORMANCE_ADJUSTMENT";
     private static final String MASK = "[已屏蔽]";
     private static final String API = "/api/system/database/";
 
@@ -148,14 +149,19 @@ class DatabaseViewerIntegrationTest {
             var modules = PermissionCatalog.modules().stream()
                     .filter(module -> role.equals(SYS_ADMIN) || !module.code().equals("COCKPIT"))
                     .filter(module -> role.equals(SYS_ADMIN) || role.equals(RD_ENGINEER)
-                            || !module.code().equals("PERFORMANCE"))
+                            || !(module.code().equals("PERFORMANCE") || module.code().equals(ADJUSTMENT)))
                     .toList();
             assertThat(actual).containsExactlyInAnyOrderElementsOf(modules.stream().flatMap(module -> Stream.concat(
                     Stream.of(module.code() + ":MENU:VISIBLE"),
-                    module.actions().stream().map(action -> module.code() + ":ACTION:" + action))).toList());
+                    seedActions(role, module.code(), module.actions()).stream()
+                            .map(action -> module.code() + ":ACTION:" + action))).toList());
             assertThat(scopes).containsExactlyInAnyOrderElementsOf(modules.stream()
                     .map(module -> module.code() + ":" + module.scopes().getFirst()).toList());
         }
+    }
+
+    private static List<String> seedActions(String role, String module, List<String> actions) {
+        return role.equals(RD_ENGINEER) && module.equals(ADJUSTMENT) ? List.of("VIEW") : actions;
     }
 
     @Test
@@ -203,7 +209,7 @@ class DatabaseViewerIntegrationTest {
     void coversAllTablesAndColumnsWithChineseDescriptions() throws Exception {
         var tables = get("tables", adminToken, 200);
         assertThat(tables.path("databaseName").asText()).isEqualTo(SCHEMA);
-        assertThat(tables.path("tableCount").asInt()).isEqualTo(59);
+        assertThat(tables.path("tableCount").asInt()).isEqualTo(60);
         assertThat(tables.path("modules").size()).isEqualTo(9);
         assertThat(named(tables.path("items"), "tableName", "flyway_schema_history")).isNotNull();
         int covered = 0;
@@ -236,6 +242,40 @@ class DatabaseViewerIntegrationTest {
         assertThat(named(run, "columnName", "started_by").path("foreignKeyTarget").asText()).isEqualTo("t_user.id");
         assertThat(named(failure, "columnName", "run_id").path("foreignKeyTarget").asText())
                 .isEqualTo("t_rd_project_import_run.id");
+    }
+
+    @Test
+    void returnsThePerformanceAdjustmentDictionaryAndConstraints() throws Exception {
+        var schema = get("tables/t_performance_adjustment/schema", adminToken, 200);
+        var columns = schema.path("columns");
+        assertThat(columns).hasSize(13);
+        for (var column : columns) {
+            assertChinese(column.path("description").asText(), column.path("columnName").asText());
+        }
+        assertPhysical(columns, "assessment_month", "ascii", "ascii_bin", "");
+        assertPhysical(columns, "module_type", "ascii", "ascii_bin", "");
+        assertThat(named(columns, "columnName", "business_key").path("description").asText())
+                .isEqualTo("关联业务唯一键，其他类固定为 0");
+        for (String column : List.of("user_id", "adjusted_by")) {
+            assertThat(named(columns, "columnName", column).path("foreignKeyTarget").asText()).isEqualTo("t_user.id");
+        }
+        var constraints = schema.path("constraints");
+        assertThat(stream(constraints).filter(item -> item.path("constraintType").asText().equals("CHECK"))
+                .map(item -> item.path("constraintName").asText()))
+                .containsExactlyInAnyOrder("ck_perf_adj_month", "ck_perf_adj_module", "ck_perf_adj_business",
+                        "ck_perf_adj_score");
+        assertThat(stream(constraints).filter(item -> item.path("constraintType").asText().equals("FOREIGN KEY"))
+                .map(item -> item.path("constraintName").asText()))
+                .containsExactlyInAnyOrder("fk_perf_adj_user", "fk_perf_adj_adjuster");
+        assertThat(named(constraints, "constraintName", "uq_perf_adj_four_tuple").path("constraintType").asText())
+                .isEqualTo("UNIQUE");
+        assertThat(texts(schema.path("indexes"), "indexName")).containsExactlyInAnyOrder(
+                "PRIMARY", "ix_perf_adj_month_user", "ix_perf_adj_user_month", "ix_perf_adj_adjuster",
+                "ix_perf_adj_module_biz", "uq_perf_adj_four_tuple");
+        var unique = named(schema.path("indexes"), "indexName", "uq_perf_adj_four_tuple");
+        assertThat(unique.path("nonUnique").booleanValue()).isFalse();
+        assertThat(texts(unique.path("columns"), "columnName"))
+                .containsExactly("assessment_month", "module_type", "user_id", "business_key");
     }
 
     @Test
@@ -368,8 +408,8 @@ class DatabaseViewerIntegrationTest {
         assertThat(connections.path("usagePercent").isNumber()).isTrue();
         assertThat(innodb.path("usagePercent").isNumber()).isTrue();
         assertThat(innodb.path("hitRatioPercent").isNumber()).isTrue();
-        assertThat(snapshot.path("storageSummary").path("tableCount").asInt()).isEqualTo(59);
-        System.out.printf("MySQL %s status captured at %s: 59 tables, Hikari available, connections %s/%s, "
+        assertThat(snapshot.path("storageSummary").path("tableCount").asInt()).isEqualTo(60);
+        System.out.printf("MySQL %s status captured at %s: 60 tables, Hikari available, connections %s/%s, "
                         + "aborted %s/%s, buffer usage %s%%, hit %s%%%n",
                 snapshot.path("mysqlVersion").asText(), snapshot.path("capturedAt").asText(),
                 connections.path("threadsConnected").asText(), connections.path("maxConnections").asText(),

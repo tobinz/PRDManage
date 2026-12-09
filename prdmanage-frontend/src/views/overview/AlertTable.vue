@@ -1,24 +1,17 @@
 <script setup lang="ts">
-import { ref } from 'vue'
 import type { Alert } from '../../api/overview'
 import OwnerLinks from '../../components/common/OwnerLinks.vue'
-import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
 import type { EntityId } from '../../utils/decimalString'
 import { alertLabels, alertLink, alertStatusLabel, categoryLabels } from './navigation'
 
 defineProps<{ rows: Alert[]; from: string; businessDate: string; detailed?: boolean }>()
-const personOpen = ref(false)
-const personId = ref<EntityId | null>(null)
+const emit = defineEmits<{ person: [id: EntityId] }>()
 const detailDates = [
   { key: 'proposedOn', label: '申请日期' },
   { key: 'expectedCompletionDate', label: '预计完成日期' },
   { key: 'requiredCompletionDate', label: '要求完成日期' },
 ] as const
 
-function showPerson(id: EntityId) {
-  personId.value = id
-  personOpen.value = true
-}
 </script>
 
 <template>
@@ -64,8 +57,7 @@ function showPerson(id: EntityId) {
           <td class="alert-type">{{ alertLabels[row.objectType] }}</td>
           <td class="alert-owner">
             <span v-if="row.owners.length" :title="row.owners.map(owner => owner.displayName + ' (' + owner.userNo + ')').join('、')">
-              <OwnerLinks v-if="detailed" :owners="row.owners" @select="showPerson" />
-              <template v-else>{{ row.owners.map(owner => owner.displayName).join('、') }}</template>
+              <OwnerLinks :owners="row.owners" @select="emit('person', $event)" />
             </span>
             <template v-else>{{ row.objectType === 'ISSUE' ? '未分派' : '—' }}</template>
           </td>
@@ -84,7 +76,6 @@ function showPerson(id: EntityId) {
     </table>
   </div>
   <p v-else class="overview-empty">暂无匹配预警</p>
-  <PersonDetailDrawer v-if="detailed" v-model="personOpen" :user-id="personId" :from="from" />
 </template>
 <style scoped src="./overview.css"></style>
 <style scoped>

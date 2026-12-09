@@ -3,11 +3,12 @@ import { computed } from 'vue'
 import type { Cockpit, ProjectFilter } from '../../api/overview'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import { useSessionStore } from '../../stores/session'
+import type { EntityId } from '../../utils/decimalString'
 import AlertTable from './AlertTable.vue'
 import { presalesLink } from './navigation'
 
 const props = defineProps<{ data?: Cockpit; project?: ProjectFilter; from: string; loading: boolean; failure: string }>()
-const emit = defineEmits<{ alerts: [category?: string, objectType?: string, health?: string]; retry: [] }>()
+const emit = defineEmits<{ alerts: [category?: string, objectType?: string, health?: string]; person: [id: EntityId]; retry: [] }>()
 const session = useSessionStore()
 const hasDelivery = computed(() => props.data?.enabledSources.includes('INTEGRATION_TASK'))
 const hasWarranty = computed(() => props.data?.enabledSources.includes('INTEGRATION_PROJECT'))
@@ -63,7 +64,7 @@ function issues(active: boolean, module?: string | null) {
         <header class="overview-panel-header">
           <h2>优先关注</h2><button type="button" class="text-button" @click="emit('alerts')">查看全部预警</button>
         </header>
-        <AlertTable :rows="data.priorityAlerts" :from="from" :business-date="data.businessDate" />
+        <AlertTable :rows="data.priorityAlerts" :from="from" :business-date="data.businessDate" @person="emit('person', $event)" />
       </section>
     </template>
   </LoadFeedback>
@@ -88,7 +89,7 @@ function issues(active: boolean, module?: string | null) {
       </header>
       <ul v-if="data.memberLoad.length" class="chart-list">
         <li v-for="row in data.memberLoad" :key="row.ownerId" class="chart-row">
-          <span>{{ row.displayName }}</span>
+          <button type="button" class="text-button member-name" @click="emit('person', row.ownerId)">{{ row.displayName }}</button>
           <div class="tracks">
             <template v-for="source in loadSources" :key="source">
               <RouterLink v-if="row[source].total > row[source].overdue" class="segment" :class="source"
@@ -121,6 +122,7 @@ function issues(active: boolean, module?: string | null) {
 .charts { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); margin-top: 16px; }
 .chart-list { padding: 0 16px; margin: 0; list-style: none; }
 .chart-row { display: grid; grid-template-columns: minmax(75px, 25%) minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 33px; }
+.member-name { white-space: normal; text-align: start; justify-content: flex-start; overflow-wrap: anywhere; }
 .tracks { display: flex; height: 11px; }
 .segment { height: 100%; display: block; border-radius: 3px; background-color: var(--accent); }
 .segment.integrationTask { background-color: var(--success); }

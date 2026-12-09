@@ -14,6 +14,7 @@ import WorkbenchOwnerPeriod from './WorkbenchOwnerPeriod.vue'
 import { useWorkbenchProgress } from './useWorkbenchProgress'
 
 const props = defineProps<{ refreshKey: number }>()
+defineEmits<{ person: [id: EntityId] }>()
 const route = useRoute()
 const { state, changeSize, changeSort, result, loading, failure, sort, load } = useWorkbenchProgress(
   'workbench-rd', () => props.refreshKey, 'current', ['PLANNED_END_ASC', 'UPDATE_DESC'], overviewApi.workbenchRd,
@@ -74,7 +75,9 @@ function completionRate(project: ActiveRdProject) {
                 <tr v-for="project in result.activeProjects" :key="project.id">
                   <td class="table-name"><button class="text-button" type="button" @click="showProject(project.id)">{{ project.name }}</button>
                     <small>{{ project.projectNo }}</small></td>
-                  <td class="table-name"><span class="project-manager">{{ project.managerName ?? '—' }}</span></td>
+                  <td class="table-name"><button v-if="project.managerId && project.managerName" type="button" class="text-button project-manager"
+                    @click="$emit('person', project.managerId)">{{ project.managerName }}</button>
+                    <span v-else class="project-manager">{{ project.managerName ?? '—' }}</span></td>
                   <td><div class="completion-rate">
                     <progress :value="completionRate(project)" max="100" :aria-label="project.name + '完成率'" />
                     <span>{{ completionRate(project) }}%</span>
@@ -103,14 +106,16 @@ function completionRate(project: ActiveRdProject) {
               </button>
             </div>
           </header>
-          <WorkbenchOwnerPeriod v-if="period" :rows="period.byOwner" label="期间研发任务责任人" />
+          <WorkbenchOwnerPeriod v-if="period" :rows="period.byOwner" label="期间研发任务责任人" @person="$emit('person', $event)" />
           <div v-else-if="result.currentByOwner.length" class="overview-table-scroll workbench-owners"
             role="region" aria-label="当前未完成研发任务责任人" tabindex="0">
             <table class="overview-table owner-counts">
               <thead><tr><th scope="col" class="table-name">责任人</th><th scope="col">未完成</th><th scope="col">逾期</th></tr></thead>
               <tbody>
                 <tr v-for="owner in result.currentByOwner" :key="owner.userId ?? 'unassigned'">
-                  <td class="table-name"><RouterLink class="text-button" :to="ownerLink(owner)">{{ owner.displayName }}</RouterLink>
+                  <td class="table-name"><button v-if="owner.userId" type="button" class="text-button overview-owner-name"
+                    @click="$emit('person', owner.userId)">{{ owner.displayName }}</button>
+                    <span v-else class="overview-owner-name">{{ owner.displayName }}</span>
                     <small v-if="owner.userNo">{{ owner.userNo }}</small></td>
                   <td><RouterLink v-if="owner.uncompletedCount > 0" class="text-button" :to="ownerLink(owner)">{{ owner.uncompletedCount }}</RouterLink>
                     <template v-else>{{ owner.uncompletedCount }}</template></td>

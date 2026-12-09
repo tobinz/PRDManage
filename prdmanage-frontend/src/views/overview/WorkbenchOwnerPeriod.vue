@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { PeriodIssueOwner } from '../../api/overview'
+import type { EntityId } from '../../utils/decimalString'
 
 const props = defineProps<{ rows: PeriodIssueOwner[]; label: string }>()
+defineEmits<{ person: [id: EntityId] }>()
 const ownerTotal = (owner: PeriodIssueOwner) => owner.completedCount + owner.incompleteCount
 const people = computed(() => props.rows.slice().sort((left, right) => ownerTotal(right) - ownerTotal(left)))
 const max = computed(() => Math.max(1, people.value[0] ? ownerTotal(people.value[0]) : 0))
@@ -21,7 +23,9 @@ const width = (count: number) => count / max.value * 100 + '%'
           <th scope="col">已完成</th><th scope="col">未完成</th></tr></thead>
         <tbody>
           <tr v-for="row in people" :key="row.userId ?? 'unassigned'">
-            <td class="table-name"><span class="overview-owner-name">{{ row.displayName }}</span>
+            <td class="table-name"><button v-if="row.userId" type="button" class="text-button overview-owner-name"
+              @click="$emit('person', row.userId)">{{ row.displayName }}</button>
+              <span v-else class="overview-owner-name">{{ row.displayName }}</span>
               <small v-if="row.userNo">{{ row.userNo }}</small></td>
             <td><div class="stacked-bar" aria-hidden="true">
               <i class="stacked-done" :style="{ width: width(row.completedCount) }" />

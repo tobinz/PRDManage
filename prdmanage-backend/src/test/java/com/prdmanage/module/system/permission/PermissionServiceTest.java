@@ -76,9 +76,13 @@ class PermissionServiceTest {
     void administratorSnapshotContainsAllAvailableActions() {
         when(mapper.effectiveGrants(10L, true)).thenReturn(List.of());
         var rows = service.effectiveMatrix(10L, true);
-        assertThat(rows).hasSize(14).allMatch(MatrixRow::menuVisible);
-        assertThat(service.effectiveSnapshot(10L, true).permissions().get("INTEGRATION_PROJECT"))
+        assertThat(rows).hasSize(15).allMatch(MatrixRow::menuVisible);
+        assertThat(rows).filteredOn(row -> row.moduleCode().equals("PERFORMANCE_ADJUSTMENT")).singleElement()
+                .satisfies(row -> assertThat(row.scopeCode()).isEqualTo("ALL"));
+        var actions = service.effectiveSnapshot(10L, true).permissions();
+        assertThat(actions.get("INTEGRATION_PROJECT"))
                 .containsExactly("VIEW", "CREATE", "EDIT", "DELETE", "EXPORT");
+        assertThat(actions.get("PERFORMANCE_ADJUSTMENT")).containsExactly("VIEW", "CREATE", "EDIT", "DELETE");
     }
 
     private static void assertError(Runnable action, String code) {

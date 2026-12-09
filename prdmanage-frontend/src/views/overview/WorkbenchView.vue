@@ -4,9 +4,11 @@ import { overviewApi, type Todo, type Workbench } from '../../api/overview'
 import ListPager from '../../components/common/ListPager.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import PageSectionNav from '../../components/common/PageSectionNav.vue'
+import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
 import { describeError } from '../../composables/useFormFeedback'
 import { useListState } from '../../composables/useListState'
 import { useSessionStore } from '../../stores/session'
+import type { EntityId } from '../../utils/decimalString'
 import WorkbenchIssuePanel from './WorkbenchIssuePanel.vue'
 import WorkbenchPresalesPanel from './WorkbenchPresalesPanel.vue'
 import WorkbenchRdPanel from './WorkbenchRdPanel.vue'
@@ -18,6 +20,8 @@ const data = ref<Workbench>()
 const failure = ref('')
 const loading = ref(false)
 const panelRefresh = ref(0)
+const personOpen = ref(false)
+const personId = ref<EntityId | null>(null)
 const showIssues = computed(() => session.can('ISSUE', 'VIEW'))
 const showPresales = computed(() => session.can('PRESALES_SUPPORT', 'VIEW'))
 const showRd = computed(() => session.can('RD_PROJECT', 'VIEW') && session.can('RD_TASK', 'VIEW'))
@@ -49,6 +53,11 @@ watch(() => [state.filters, state.pageNum, state.pageSize], load, { immediate: t
 function refresh() {
   void load()
   panelRefresh.value++
+}
+
+function showPerson(id: EntityId) {
+  personId.value = id
+  personOpen.value = true
 }
 
 const cards = computed(() => [
@@ -139,9 +148,11 @@ function dueText(row: Todo) {
       </aside>
     </div>
   </LoadFeedback>
-  <WorkbenchIssuePanel v-if="showIssues" :refresh-key="panelRefresh" />
-  <WorkbenchPresalesPanel v-if="showPresales" :refresh-key="panelRefresh" />
-  <WorkbenchRdPanel v-if="showRd" :refresh-key="panelRefresh" />
+  <WorkbenchIssuePanel v-if="showIssues" :refresh-key="panelRefresh" @person="showPerson" />
+  <WorkbenchPresalesPanel v-if="showPresales" :refresh-key="panelRefresh" @person="showPerson" />
+  <WorkbenchRdPanel v-if="showRd" :refresh-key="panelRefresh" @person="showPerson" />
+  <PersonDetailDrawer v-model="personOpen" :user-id="personId" :from="$route.fullPath"
+    restoration-key="workbench-person" />
 </template>
 
 <style scoped src="./overview.css"></style>

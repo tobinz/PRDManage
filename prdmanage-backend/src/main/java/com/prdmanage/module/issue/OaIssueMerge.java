@@ -327,7 +327,7 @@ class OaIssueMerge {
                     new Product(hardware.applied, priorProduct.deviceModelId(), priorProduct.softwareProductId()));
             var mapping = new Mapping(proposer.applied, proposedOn.applied, proposerFallback, dateFallback, project.applied(),
                     solution.applied, workOrder.applied(), owners.applied(), owners.confirmed(), previous.productConfirmed(),
-                    previous.historicalClosed(), previous.closeNote());
+                    previous.historicalClosed(), previous.closeNote(), previous.historicalDatesFilled());
             boolean customerPending = (creating || !source.customerConfirmed())
                     && (customer.value == null || project.pending());
             var flags = new Flags(customerPending, pendingProduct, creating || !source.typeConfirmed(), conflict);

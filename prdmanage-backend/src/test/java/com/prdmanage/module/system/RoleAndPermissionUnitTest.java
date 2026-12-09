@@ -12,15 +12,38 @@ import org.springframework.test.util.ReflectionTestUtils;
 class RoleAndPermissionUnitTest {
 
     @Test
-    void definesFourteenDistinctBusinessModulesAndSharedProductPermission() {
-        assertThat(PermissionCatalog.modules()).hasSize(14).extracting(Module::code).doesNotHaveDuplicates();
+    void definesFifteenDistinctBusinessModulesAndSharedProductPermission() {
+        assertThat(PermissionCatalog.modules()).hasSize(15).extracting(Module::code).doesNotHaveDuplicates();
         assertThat(PermissionCatalog.find("HARDWARE_PRODUCT")).isEqualTo(PermissionCatalog.find("PRODUCT"));
         assertThat(PermissionCatalog.find("SOFTWARE_PRODUCT")).isEqualTo(PermissionCatalog.find("PRODUCT"));
         assertThat(PermissionCatalog.find("ISSUE").scopes())
                 .containsExactly("ALL", "DEPT_AND_SUB", "DEPT_ONLY", "PARTICIPATED", "SELF");
         assertThat(PermissionCatalog.find("PERFORMANCE").actions()).containsExactly("VIEW", "EXPORT");
+        var adjustment = PermissionCatalog.find("PERFORMANCE_ADJUSTMENT");
+        assertThat(adjustment.actions()).containsExactly("VIEW", "CREATE", "EDIT", "DELETE");
+        assertThat(adjustment.scopes()).containsExactly("ALL", "DEPT_AND_SUB", "DEPT_ONLY", "SELF");
         assertThat(PermissionCatalog.find("RD_TASK").actions()).containsExactly("VIEW", "CREATE", "EDIT", "DELETE", "EXPORT");
         assertThat(PermissionCatalog.find("COCKPIT").scopes()).containsExactly("NOT_APPLICABLE");
+    }
+
+    @Test
+    void mapsPerformanceAdjustmentRoutesToTheirOwnModule() {
+        var interceptor = ModulePermissionInterceptor.class;
+        for (String route : new String[] {"/api/performance-adjustments", "/api/performance-adjustments/{id}",
+                "/api/performance-adjustments/business-options"}) {
+            assertThat(ReflectionTestUtils.<String>invokeMethod(interceptor, "module", route))
+                    .isEqualTo("PERFORMANCE_ADJUSTMENT");
+        }
+    }
+
+    @Test
+    void mapsHistoricalIssueDatesToIssueViewAndEditPermissions() {
+        var interceptor = ModulePermissionInterceptor.class;
+        String route = "/api/issues/historical-dates";
+        assertThat(ReflectionTestUtils.<String>invokeMethod(interceptor, "module", route)).isEqualTo("ISSUE");
+        assertThat(ReflectionTestUtils.<String>invokeMethod(interceptor, "action", route, "POST")).isEqualTo("EDIT");
+        assertThat(ReflectionTestUtils.<String>invokeMethod(interceptor, "action", route + "/candidates", "GET"))
+                .isEqualTo("VIEW");
     }
 
     @Test

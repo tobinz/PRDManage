@@ -24,6 +24,7 @@ public final class PermissionCatalog {
             module("COCKPIT", "管理驾驶舱", VIEW, NO_SCOPE),
             module("ANALYTICS", "统计分析", VIEW, NO_SCOPE),
             module("PERFORMANCE", "绩效考核", List.of("VIEW", "EXPORT"), OWNERSHIP_SCOPES),
+            module("PERFORMANCE_ADJUSTMENT", "绩效调整", List.of("VIEW", "CREATE", "EDIT", "DELETE"), OWNERSHIP_SCOPES),
             module("RD_PROJECT", "研发项目", ALL_ACTIONS, SCOPES_BY_WIDTH),
             module("RD_TASK", "研发任务", ALL_ACTIONS, SCOPES_BY_WIDTH),
             module("ISSUE", "需求与 Bug", WORK_AND_EXPORT, SCOPES_BY_WIDTH),

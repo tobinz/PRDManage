@@ -11,7 +11,6 @@ export type Category = 'OVERDUE' | 'DUE_THIS_WEEK' | 'WARRANTY_90'
 export type ProjectType = 'RD_PROJECT' | 'INTEGRATION_PROJECT'
 export type AlertType = ProjectType | 'RD_TASK_PACKAGE' | 'RD_TASK' | 'INTEGRATION_TASK' | 'ISSUE'
 export type ProjectFilter = { projectType: ProjectType; projectId: EntityId }
-export type AlertPeopleFilter = { ownerId: EntityId; unassigned?: never } | { ownerId?: never; unassigned: true }
 export interface Snapshot { asOf: string; businessDate: string; enabledSources: string[] }
 export interface ProjectKey { targetType: ProjectType; targetId: EntityId }
 export interface ProjectOption { projectKey: ProjectKey; code: string; name: string }
@@ -110,6 +109,7 @@ interface IssueMetricCounts {
   superOverdue: number
   monthCompleted: number
   unresolvedCount: number
+  unresolvedOverdueCount: number
   openCount: number
 }
 export type IssueMetric = keyof IssueMetricCounts
@@ -157,12 +157,16 @@ export interface PresalesMetrics {
   businessDate: string
   total: number
   incomplete: number
+  monthTotal: number
+  monthCompleted: number
   byOwner: PresalesOwnerMetrics[]
   ownerOptions: IssueOwnerOption[]
   missingEndDateCount: number
   dailySeries: PresalesDailySeries[]
   monthly: IssueMonthly[]
 }
+export type PresalesSummaryMetric = 'total' | 'incomplete' | 'monthTotal' | 'monthCompleted'
+export type PresalesOwnerMetric = 'incompleteCount' | 'monthCompleted' | 'yearCompleted'
 
 export type WorkbenchPresalesSort = 'PROPOSED_DESC' | 'IMPORTANCE'
 export type WorkbenchRdSort = 'PLANNED_END_ASC' | 'UPDATE_DESC'
@@ -183,7 +187,7 @@ export interface WorkbenchPresales extends ProgressSnapshot {
   }>
 }
 export interface ActiveRdProject {
-  id: EntityId; projectNo: string; name: string; status: ProjectStatus; managerName: string | null
+  id: EntityId; projectNo: string; name: string; status: ProjectStatus; managerId: EntityId | null; managerName: string | null
   plannedEndDate: string | null; taskCount: number; completedCount: number; uncompletedCount: number; overdueCount: number
 }
 export interface WorkbenchRd extends ProgressSnapshot {

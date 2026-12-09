@@ -126,6 +126,55 @@ class OverviewProgressUnitTest {
                 DAY.minusYears(1).equals(parameters.get("previousThrough"))));
     }
 
+    @Test
+    void aggregatesUnresolvedOverdueIssuesInSummaryAndOwnerMetrics() {
+        JdbcClient jdbc = mock(JdbcClient.class);
+        var statement = mock(JdbcClient.StatementSpec.class, RETURNS_DEEP_STUBS);
+        when(jdbc.sql(anyString())).thenReturn(statement);
+        var reader = new IssueCockpitReader(jdbc);
+        var query = new OverviewQuery(access, ACTOR).put("day", DAY);
+        String scope = "scoped_issues AS (SELECT 1)\n";
+
+        reader.current(query, scope, DAY);
+        reader.byOwner(query, scope, DAY);
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(jdbc, times(2)).sql(sql.capture());
+        assertThat(sql.getAllValues()).allSatisfy(value -> assertThat(value)
+                .containsPattern("COUNT\\(CASE WHEN i.status IN \\('UNASSIGNED','IN_PROGRESS'\\) "
+                        + "AND i.expected_completion_date<:day\\s+THEN 1 END\\) unresolved_overdue_count"));
+        verify(statement, times(2)).params(Map.of("day", DAY, "monthStart", DAY.withDayOfMonth(1)));
+    }
+
+    @Test
+    void presalesSummaryCountsMonthlySubmissionsAndCompletions() {
+        JdbcClient jdbc = mock(JdbcClient.class);
+        var statement = mock(JdbcClient.StatementSpec.class, RETURNS_DEEP_STUBS);
+        when(jdbc.sql(anyString())).thenReturn(statement);
+        var reader = new PresalesCockpitReader(jdbc);
+        var query = new OverviewQuery(access, ACTOR).put("day", DAY);
+
+        reader.metricsSummary(query, "scoped_presales AS (SELECT 1)\n", DAY);
+
+        var sql = ArgumentCaptor.forClass(String.class);
+        verify(jdbc).sql(sql.capture());
+        assertThat(sql.getValue())
+                .contains("COUNT(CASE WHEN i.proposed_on BETWEEN :monthStart AND :day THEN 1 END) month_total")
+                .containsPattern("COUNT\\(CASE WHEN i.status IN \\('RESOLVED','CLOSED'\\) "
+                        + "AND i.completion_date BETWEEN :monthStart AND :day\\s+THEN 1 END\\) month_completed");
+        verify(statement).params(Map.of("day", DAY, "monthStart", DAY.withDayOfMonth(1)));
+    }
+
+    @Test
+    void projectsManagerIdForActiveRdProjects() {
+        JdbcClient jdbc = mock(JdbcClient.class, RETURNS_DEEP_STUBS);
+        var query = new OverviewQuery(access, ACTOR);
+
+        new WorkbenchRdReader(jdbc).activeProjects(query, "WITH scoped_rd_tasks AS (SELECT 1)\n");
+
+        verify(jdbc).sql(contains("r.status,r.manager_id,u.display_name manager_name"));
+    }
+
     private RdTaskCockpitService cockpit() {
         return new RdTaskCockpitService(access, clock, rdCockpit, owners, monthly, permissions, 7);
     }

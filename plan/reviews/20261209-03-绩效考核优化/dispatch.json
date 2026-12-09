@@ -1,0 +1,19 @@
+{
+  "dispatcher": "/root",
+  "agent": "/root/review_plan03",
+  "tool": "collaboration.spawn_agent",
+  "role": "ewan-plan-reviewer",
+  "run_id": "20261209-03-performance-plan-review",
+  "subject_plan": "plan/plan-20261209-03-绩效考核优化.md",
+  "plan_sha256": "cb3487b5e5290869f35063f7bfd2eb52f5ad8a5516b472a6e734b4b264f6226f",
+  "upstream_prompt": "prompt/prompt-20261209-03-绩效考核优化.md",
+  "upstream_sha256": "532c50edbcdd480c8c8da0fb61b81aa20921906f6be560e4edecf6ed4df27333",
+  "git_head_observed": "b6ab55707ce5b588a9c1d619253bcd5669ff7311",
+  "release_current_observed": "v1.23.0",
+  "working_tree_subject": true,
+  "environment": {
+    "host": "Darwin",
+    "model": "unavailable",
+    "runtime": "Python 3.11.18"
+  }
+}

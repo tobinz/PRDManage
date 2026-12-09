@@ -42,6 +42,7 @@ class PresalesCockpitIntegrationTest {
     private static final long RD = 992221;
     private static final long INTEGRATION = 992222;
     private static final long EMPTY_RD = 992223;
+    private static final String OPEN = "&status=UNASSIGNED,IN_PROGRESS,RESOLVED";
 
     @Autowired JdbcClient jdbc;
     @Autowired TestRestTemplate http;
@@ -74,15 +75,19 @@ class PresalesCockpitIntegrationTest {
 
     @Test
     void reportsOverviewAndMetricsForBothProjectTypesAndEnforcesAdminAccess() {
-        assertCount(get("overview", "", admin, 200).path("metrics").path("presalesSupports"), 8, 4);
-        assertCount(get("presales-metrics", "", admin, 200), 8, 4);
-        for (String scope : List.of("?projectType=RD_PROJECT&projectId=" + RD,
-                "?projectType=INTEGRATION_PROJECT&projectId=" + INTEGRATION)) {
+        var overview = get("overview", "", admin, 200).path("metrics").path("presalesSupports");
+        assertCount(overview, 8, 4);
+        assertThat(overview.size()).isEqualTo(2);
+        assertSummary(get("presales-metrics", "", admin, 200), 8, 4, 5, 3);
+        String rd = "?projectType=RD_PROJECT&projectId=" + RD;
+        String integration = "?projectType=INTEGRATION_PROJECT&projectId=" + INTEGRATION;
+        for (String scope : List.of(rd, integration)) {
             assertCount(get("overview", scope, admin, 200).path("metrics").path("presalesSupports"), 3, 2);
-            assertCount(get("presales-metrics", scope, admin, 200), 3, 2);
         }
+        assertSummary(get("presales-metrics", rd, admin, 200), 3, 2, 3, 2);
+        assertSummary(get("presales-metrics", integration, admin, 200), 3, 2, 2, 1);
         var empty = get("presales-metrics", "?projectType=RD_PROJECT&projectId=" + EMPTY_RD, admin, 200);
-        assertCount(empty, 0, 0);
+        assertSummary(empty, 0, 0, 0, 0);
         assertThat(empty.path("byOwner")).isEmpty();
         assertThat(empty.path("dailySeries").get(0).path("points")).hasSize(30);
         assertThat(empty.path("monthly")).hasSize(12);
@@ -105,6 +110,61 @@ class PresalesCockpitIntegrationTest {
         var options = get("presales-metrics", "?includeInactive=true", admin, 200).path("ownerOptions");
         assertThat(options).hasSize(2);
         assertThat(find(options, "userId", Long.toString(RETIRED)).path("status").asText()).isEqualTo("DISABLED");
+    }
+
+    @Test
+    void drillsFromCockpitPresalesSummaryAndOwnerCounts() {
+        assertCockpitDrills("", "?pageSize=10", 3);
+        assertCockpitDrills("?projectType=RD_PROJECT&projectId=" + RD, "?rdProjectId=" + RD, 2);
+        assertCockpitDrills("?projectType=INTEGRATION_PROJECT&projectId=" + INTEGRATION,
+                "?integrationProjectId=" + INTEGRATION, 2);
+        assertCockpitDrills("?projectType=RD_PROJECT&projectId=" + EMPTY_RD, "?rdProjectId=" + EMPTY_RD, 0);
+    }
+
+    private void assertCockpitDrills(String scope, String query, int ownerCount) {
+        var metrics = get("presales-metrics", scope, admin, 200);
+        var monthStart = DAY.withDayOfMonth(1);
+        String completed = "&status=RESOLVED,CLOSED&completedTo=" + DAY + "&completedFrom=";
+        assertDrill(metrics, "total", query);
+        assertDrill(metrics, "incomplete", query + OPEN);
+        assertDrill(metrics, "monthTotal", query + "&proposedFrom=" + monthStart + "&proposedTo=" + DAY);
+        assertDrill(metrics, "monthCompleted", query + completed + monthStart);
+        assertThat(metrics.path("byOwner")).hasSize(ownerCount);
+        for (var row : metrics.path("byOwner")) {
+            String ownerQuery = query + ownerFilter(row.path("ownerId"));
+            assertDrill(row, "incompleteCount", ownerQuery + OPEN);
+            assertDrill(row, "monthCompleted", ownerQuery + completed + monthStart);
+            assertDrill(row, "yearCompleted", ownerQuery + completed + DAY.withDayOfYear(1));
+        }
+    }
+
+    @Test
+    void drillsFromWorkbenchOpenAndOverduePresalesCounts() {
+        jdbc.sql("UPDATE t_presales_support SET expected_completion_date=:due WHERE id=992231")
+                .param("due", DAY.minusDays(1)).update();
+        try {
+            var owners = getApi("/api/workbench/presales", admin, 200).path("currentByOwner");
+            assertThat(owners).hasSize(3);
+            assertThat(find(owners, "userId", Long.toString(READER)).path("overdueCount").asInt(-1)).isOne();
+            assertThat(find(owners, "userId", "null").path("overdueCount").asInt(-1)).isZero();
+            for (var row : owners) {
+                String query = "?pageSize=10" + OPEN + ownerFilter(row.path("userId"));
+                assertDrill(row, "openCount", query);
+                assertDrill(row, "overdueCount", query + "&overdue=true");
+            }
+        } finally {
+            jdbc.sql("UPDATE t_presales_support SET expected_completion_date=NULL WHERE id=992231").update();
+        }
+    }
+
+    private String ownerFilter(JsonNode owner) {
+        return owner.isNull() ? "&unassignedOwner=true" : "&ownerId=" + owner.asText();
+    }
+
+    private void assertDrill(JsonNode counters, String metric, String query) {
+        var list = getApi("/api/presales-supports" + query, admin, 200);
+        assertThat(list.path("total").asInt(-1)).as(metric + " " + query)
+                .isEqualTo(counters.required(metric).intValue());
     }
 
     @Test
@@ -158,6 +218,12 @@ class PresalesCockpitIntegrationTest {
         assertThat(row.path("incomplete").asInt(-1)).isEqualTo(incomplete);
     }
 
+    private static void assertSummary(JsonNode row, int total, int incomplete, int monthTotal, int monthCompleted) {
+        assertCount(row, total, incomplete);
+        assertThat(row.path("monthTotal").asInt(-1)).isEqualTo(monthTotal);
+        assertThat(row.path("monthCompleted").asInt(-1)).isEqualTo(monthCompleted);
+    }
+
     private static void assertOwner(JsonNode row, int incomplete, int month, int year) {
         assertThat(row.path("incompleteCount").asInt(-1)).isEqualTo(incomplete);
         assertThat(row.path("monthCompleted").asInt(-1)).isEqualTo(month);
@@ -186,11 +252,15 @@ class PresalesCockpitIntegrationTest {
     }
 
     private JsonNode get(String resource, String query, String token, int status) {
+        return getApi("/api/cockpit/" + resource + query, token, status);
+    }
+
+    private JsonNode getApi(String path, String token, int status) {
         var headers = new HttpHeaders();
         headers.setBearerAuth(token);
-        var response = http.exchange("/api/cockpit/" + resource + query, HttpMethod.GET,
+        var response = http.exchange(path, HttpMethod.GET,
                 new HttpEntity<>(headers), JsonNode.class);
-        assertThat(response.getStatusCode().value()).as(resource).isEqualTo(status);
+        assertThat(response.getStatusCode().value()).as(path).isEqualTo(status);
         return response.getBody().path("data");
     }
 

@@ -95,6 +95,8 @@ async function logout() {
         <RouterLink v-if="session.canSeeMenu('ANALYTICS')" class="nav-link" to="/analytics" exact-active-class="selected"><span aria-hidden="true">▥</span>统计分析</RouterLink>
         <RouterLink v-if="session.canSeeMenu('PERFORMANCE')" class="nav-link" to="/performance"
           exact-active-class="selected"><span aria-hidden="true">▤</span>绩效考核</RouterLink>
+        <RouterLink v-if="session.canSeeMenu('PERFORMANCE_ADJUSTMENT')" class="nav-link" to="/performance-adjustments"
+          :class="{ selected: route.path.startsWith('/performance-adjustments') }"><span aria-hidden="true">±</span>绩效调整</RouterLink>
         <section v-if="projectLinks.length" class="nav-group">
           <h2>项目工作区</h2>
           <RouterLink v-for="link in projectLinks" :key="link.to" :to="link.to" class="nav-link"

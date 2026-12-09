@@ -176,6 +176,21 @@ export interface HistoricalCandidatePage {
   page: Page<HistoricalCandidate>
 }
 
+export interface HistoricalDateCandidate extends HistoricalCandidateFields {
+  issueNo: string
+  status: 'CLOSED'
+  closedOn: string | null
+  targetExpectedCompletionDate: string
+  expectedDateSource: string | null
+  actualDateSource: string | null
+}
+
+export interface HistoricalDateCandidatePage {
+  defaultCutoffDate: string
+  cutoffDate: string
+  page: Page<HistoricalDateCandidate>
+}
+
 export interface HistoricalCandidateQuery {
   cutoffDate?: string
   pageNum: number
@@ -206,6 +221,10 @@ export function historicalStatusApi(base: string) {
 const base = '/issues'
 export const issueApi = {
   ...historicalStatusApi(base),
+  historicalDateCandidates: (params: HistoricalCandidateQuery) =>
+    request<HistoricalDateCandidatePage>({ url: `${base}/historical-dates/candidates`, params }),
+  historicalDates: (data: HistoricalStatusWrite) =>
+    request<HistoricalStatusResult>({ method: 'post', url: `${base}/historical-dates`, data }),
   list: (params: IssueQuery) => request<Page<Issue>>({ url: base, params }),
   get: (id: EntityId) => request<IssueDetail>({ url: `${base}/${id}` }),
   create: (data: IssueCreate) =>

@@ -5,9 +5,21 @@
 .performance-drawer-table th.table-date { width: 104px; }
 .performance-drawer-table th.table-days { width: 76px; }
 .performance-drawer-table th.table-deduction { width: 64px; }
-.performance-drawer-table :is(.table-days, .table-deduction) {
+.performance-drawer-table th.table-score { width: 76px; }
+.performance-drawer-table th.table-module { width: 108px; }
+.performance-drawer-table th.table-person { width: 96px; }
+.performance-drawer-table th.table-note { width: 220px; }
+.performance-drawer-table th.table-action { width: 56px; }
+.performance-drawer-table :is(.table-days, .table-deduction, .table-score) {
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.performance-drawer-table :is(.table-note, .table-person) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.performance-drawer-table .table-note { max-width: 220px; }
+.performance-drawer-table .table-person { max-width: 96px; }
+.performance-drawer-table .table-action { white-space: nowrap; }
 .performance-drawer-table .table-title small { display: block; margin-top: 3px; }

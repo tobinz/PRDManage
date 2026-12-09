@@ -1,0 +1,10 @@
+{
+  "dispatcher": "/root",
+  "agent": "/root/review",
+  "tool": "collaboration.spawn_agent",
+  "role": "ewan-plan-reviewer",
+  "run_id": "20261209-02-performance-plan-review",
+  "subject_plan": "plan/plan-20261209-02-绩效考核优化.md",
+  "sha256": "0afee5fdf4fe6870e4c8e44d146d1f5d8971d7afcd5d3af60a2efda67a47f32e",
+  "git_head_observed": "b6ab55707ce5b588a9c1d619253bcd5669ff7311"
+}

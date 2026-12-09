@@ -1,6 +1,7 @@
 import { request } from '../utils/http'
 import type { EntityId } from '../utils/decimalString'
 import type { IssueStatus } from './issue'
+import type { AdjustmentModuleType } from './performanceAdjustment'
 import type { PageQuery } from './rd'
 import type { Page } from './system'
 
@@ -11,6 +12,7 @@ export const performanceMetrics = {
   COMPLETED: { key: 'completedCount', label: '当月完成数量' },
   OVERDUE_COMPLETED: { key: 'overdueCompletedCount', label: '逾期完成数量' },
   INCOMPLETE: { key: 'incompleteCount', label: '当月未完成数量' },
+  OVERDUE_INCOMPLETE: { key: 'overdueIncompleteCount', label: '逾期未完成数量' },
 } as const
 
 export type PerformanceMetric = keyof typeof performanceMetrics
@@ -23,6 +25,8 @@ export interface PerformanceRow extends Record<CountField, number> {
   departmentName: string
   status: 'ACTIVE' | 'DISABLED'
   score: number
+  adjustmentScore: number
+  finalScore: number
 }
 
 export interface PerformanceIssue {
@@ -32,12 +36,30 @@ export interface PerformanceIssue {
   status: IssueStatus
   proposedOn: string
   expectedCompletionDate: string | null
-  effectiveCloseDate: string | null
+  actualCompletionDate: string | null
   overdueDays: number
 }
 
-interface PerformancePenalty extends PerformanceIssue {
+export interface PerformancePenalty extends PerformanceIssue {
   deduction: number
+  deductionNote: string
+  adjustmentScore: number | null
+  adjustmentId: EntityId | null
+}
+
+export interface ScoreAdjustmentItem {
+  id: EntityId
+  assessmentMonth: string
+  moduleType: AdjustmentModuleType
+  businessId: EntityId | null
+  businessNo: string | null
+  businessName: string | null
+  businessReadable: boolean
+  adjustmentScore: number
+  description: string
+  adjustedBy: EntityId
+  adjustedByName: string
+  adjustedOn: string
 }
 
 export interface ScoreDetail {
@@ -50,6 +72,13 @@ export interface ScoreDetail {
   noOverdueBonus: number
   applicationBonus: number
   score: number
+  adjustmentScore: number
+  finalScore: number
+  maxFinalScore: number
+  adjustmentCount: number
+  adjustmentsVisible: boolean
+  adjustmentScopeAllowed: boolean
+  adjustments: ScoreAdjustmentItem[]
   penalties: PerformancePenalty[]
 }
 

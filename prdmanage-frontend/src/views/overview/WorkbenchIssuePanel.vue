@@ -11,13 +11,16 @@ import { describeError, useFormFeedback } from '../../composables/useFormFeedbac
 import { useListState } from '../../composables/useListState'
 import { useNotice } from '../../composables/useNotice'
 import { usePageReady, useScrollRetention } from '../../composables/usePageReturn'
+import type { EntityId } from '../../utils/decimalString'
 import { issueStatuses, issueTypes } from '../issue/presentation'
 import IssueMonthlyChart from './IssueMonthlyChart.vue'
+import { workbenchPeriodIssueLink } from './navigation'
 import { useSessionStore } from '../../stores/session'
 
 const session = useSessionStore()
 
 const props = defineProps<{ refreshKey: number }>()
+const emit = defineEmits<{ person: [id: EntityId] }>()
 const { state, changeSize, changeSort } = useListState('workbench-issues', { period: 'month' })
 const result = ref<WorkbenchIssues>()
 const loading = ref(false)
@@ -34,7 +37,8 @@ let generation = 0
 let disposed = false
 
 const sort = computed<WorkbenchIssueSort>(() => state.sort === 'PRIORITY' ? 'PRIORITY' : 'PROPOSED_DESC')
-const period = computed(() => result.value?.periods[state.filters.period === 'year' ? 'year' : 'month'])
+const periodMode = computed(() => state.filters.period === 'year' ? 'year' : 'month')
+const period = computed(() => result.value?.periods[periodMode.value])
 const people = computed(() => (period.value?.byOwner ?? []).slice().sort(compareOwner))
 const max = computed(() => ownerTotal(people.value[0]))
 const retainedPriority = computed(() => {
@@ -150,8 +154,9 @@ onBeforeUnmount(() => { disposed = true; generation++ })
               <thead><tr><th scope="col" class="table-name">责任人</th><th scope="col">未关闭</th><th scope="col">逾期未关闭</th></tr></thead>
               <tbody>
                 <tr v-for="row in result.currentByOwner" :key="row.userId ?? 'unassigned'">
-                  <td class="table-name"><RouterLink class="text-button overview-owner-name"
-                    :to="ownerIssueLink(row, $route.fullPath)">{{ row.displayName }}</RouterLink>
+                  <td class="table-name"><button v-if="row.userId" type="button" class="text-button overview-owner-name"
+                    @click="emit('person', row.userId)">{{ row.displayName }}</button>
+                    <span v-else class="overview-owner-name">{{ row.displayName }}</span>
                     <small v-if="row.userNo">{{ row.userNo }}</small></td>
                   <td><RouterLink class="text-button" :to="ownerIssueLink(row, $route.fullPath)">{{ row.openCount }}</RouterLink></td>
                   <td :class="{ late: row.overdueCount > 0 }"><RouterLink class="text-button"
@@ -182,15 +187,24 @@ onBeforeUnmount(() => { disposed = true; generation++ })
                 <thead><tr><th scope="col" class="table-name">责任人</th><th scope="col">任务量</th><th scope="col">已完成</th><th scope="col">未完成</th></tr></thead>
                 <tbody>
                   <tr v-for="row in people" :key="row.userId ?? 'unassigned'">
-                    <td class="table-name"><span class="overview-owner-name">{{ row.displayName }}</span>
+                    <td class="table-name"><button v-if="row.userId" type="button" class="text-button overview-owner-name"
+                      @click="emit('person', row.userId)">{{ row.displayName }}</button>
+                      <span v-else class="overview-owner-name">{{ row.displayName }}</span>
                       <small v-if="row.userNo">{{ row.userNo }}</small></td>
                     <td class="stacked-cell">
-                      <div class="stacked-bar" aria-hidden="true">
-                        <i class="stacked-done" :style="{ width: width(row.completedCount) }" />
-                        <i class="stacked-open" :style="{ width: width(row.incompleteCount) }" />
+                      <div class="stacked-count">
+                        <div class="stacked-bar" aria-hidden="true">
+                          <i class="stacked-done" :style="{ width: width(row.completedCount) }" />
+                          <i class="stacked-open" :style="{ width: width(row.incompleteCount) }" />
+                        </div>
+                        <RouterLink class="text-button" :to="workbenchPeriodIssueLink(row, periodMode, 'total', result.businessDate, $route.fullPath)">
+                          {{ ownerTotal(row) }}</RouterLink>
                       </div>
                     </td>
-                    <td>{{ row.completedCount }}</td><td>{{ row.incompleteCount }}</td>
+                    <td><RouterLink class="text-button" :to="workbenchPeriodIssueLink(row, periodMode, 'completed', result.businessDate, $route.fullPath)">
+                      {{ row.completedCount }}</RouterLink></td>
+                    <td><RouterLink class="text-button" :to="workbenchPeriodIssueLink(row, periodMode, 'incomplete', result.businessDate, $route.fullPath)">
+                      {{ row.incompleteCount }}</RouterLink></td>
                   </tr>
                 </tbody>
               </table>
@@ -276,7 +290,8 @@ onBeforeUnmount(() => { disposed = true; generation++ })
 .counts-table :is(th, td):nth-child(n + 2) { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .counts-table .late .text-button { color: inherit; }
 .stacked-cell { width: 34%; min-width: 80px; }
-.stacked-bar { display: flex; height: 10px; overflow: hidden; border-radius: 2px; }
+.stacked-count { display: flex; align-items: center; gap: 8px; }
+.stacked-bar { flex: 1; display: flex; height: 10px; overflow: hidden; border-radius: 2px; }
 .stacked-done { background: var(--accent); }
 .stacked-open { background: var(--warning); }
 .workbench-recent td:not(:first-child) { white-space: nowrap; }

@@ -1,5 +1,6 @@
 import type { LocationQueryRaw } from 'vue-router'
-import type { Alert, AlertType, IssueMetric, IssueOwnerOverdue, PresalesOwnerMetrics, ProjectFilter, RdTaskMetric, RdTaskOwnerMetrics, Todo } from '../../api/overview'
+import type { Alert, AlertType, IssueMetric, IssueOwnerOverdue, PeriodIssueOwner, PresalesOwnerMetric,
+  PresalesOwnerMetrics, PresalesSummaryMetric, ProjectFilter, RdTaskMetric, RdTaskOwnerMetrics, Todo } from '../../api/overview'
 import { deliveryTaskStatuses, projectStatuses as integrationStatuses } from '../integration/presentation'
 import { issueStatuses } from '../issue/presentation'
 import { projectStatuses, taskStatuses, UNCOMPLETED_TASK_STATUSES } from '../rd/presentation'
@@ -28,17 +29,35 @@ export function todoLink(todo: Todo) {
   return todoPaths[todo.targetType] + todo.targetId
 }
 
-export function presalesLink(project: ProjectFilter | undefined, from: string, incomplete = false,
-                             owner?: Pick<PresalesOwnerMetrics, 'ownerId' | 'displayName'>) {
+export function cockpitPresalesMetricLink(metric: PresalesSummaryMetric | PresalesOwnerMetric, businessDate: string,
+                                          project: ProjectFilter | undefined, from: string,
+                                          owner?: Pick<PresalesOwnerMetrics, 'ownerId' | 'displayName'>) {
+  const monthStart = `${businessDate.slice(0, 7)}-01`
+  const yearStart = `${businessDate.slice(0, 4)}-01-01`
+  const incomplete = { status: ['UNASSIGNED', 'IN_PROGRESS', 'RESOLVED'] }
+  const completed = { status: 'RESOLVED,CLOSED', completedTo: businessDate }
+  const filters: Record<PresalesSummaryMetric | PresalesOwnerMetric, LocationQueryRaw> = {
+    total: {},
+    incomplete,
+    incompleteCount: incomplete,
+    monthTotal: { proposedFrom: monthStart, proposedTo: businessDate },
+    monthCompleted: { ...completed, completedFrom: monthStart },
+    yearCompleted: { ...completed, completedFrom: yearStart },
+  }
   return { name: 'presales-supports', query: {
+    ...filters[metric],
     rdProjectId: project?.projectType === 'RD_PROJECT' ? project.projectId : undefined,
     integrationProjectId: project?.projectType === 'INTEGRATION_PROJECT' ? project.projectId : undefined,
-    status: incomplete ? ['UNASSIGNED', 'IN_PROGRESS', 'RESOLVED'] : undefined,
     ownerId: owner?.ownerId ?? undefined,
     ownerName: owner?.ownerId ? owner.displayName : undefined,
     unassignedOwner: owner?.ownerId === null ? 'true' : undefined,
     from,
   } }
+}
+
+export function presalesLink(project: ProjectFilter | undefined, from: string, incomplete = false,
+                             owner?: Pick<PresalesOwnerMetrics, 'ownerId' | 'displayName'>) {
+  return cockpitPresalesMetricLink(incomplete ? 'incomplete' : 'total', '', project, from, owner)
 }
 
 export function cockpitIssueMetricLink(metric: IssueMetric, businessDate: string, project: ProjectFilter | undefined,
@@ -48,6 +67,7 @@ export function cockpitIssueMetricLink(metric: IssueMetric, businessDate: string
     superOverdue: { status: '', superOverdue: 'true' },
     monthCompleted: { status: 'RESOLVED,CLOSED', completedFrom: `${businessDate.slice(0, 7)}-01`, completedTo: businessDate },
     unresolvedCount: { status: 'UNASSIGNED,IN_PROGRESS' },
+    unresolvedOverdueCount: { status: 'UNASSIGNED,IN_PROGRESS', overdue: 'true' },
     openCount: { status: 'UNASSIGNED,IN_PROGRESS,RESOLVED' },
   }
   return { name: 'issues', query: {
@@ -57,6 +77,21 @@ export function cockpitIssueMetricLink(metric: IssueMetric, businessDate: string
     ownerId: owner?.ownerId ?? undefined,
     ownerName: owner?.ownerId ? owner.displayName : undefined,
     unassignedOwner: owner?.ownerId === null ? 'true' : undefined,
+    from,
+  } }
+}
+
+const periodIssueStatuses = {
+  total: '', completed: 'RESOLVED,CLOSED', incomplete: 'UNASSIGNED,IN_PROGRESS',
+}
+
+export function workbenchPeriodIssueLink(owner: Pick<PeriodIssueOwner, 'userId' | 'displayName'>, period: 'month' | 'year',
+                                         metric: keyof typeof periodIssueStatuses, businessDate: string, from: string) {
+  return { name: 'issues', query: {
+    proposedFrom: period === 'month' ? `${businessDate.slice(0, 7)}-01` : `${businessDate.slice(0, 4)}-01-01`,
+    proposedTo: businessDate,
+    status: periodIssueStatuses[metric],
+    ...(owner.userId ? { ownerId: owner.userId, ownerName: owner.displayName } : { unassignedOwner: 'true' }),
     from,
   } }
 }

@@ -12,6 +12,10 @@ import org.springframework.stereotype.Repository;
 @Repository
 class PresalesCockpitReader {
     private static final String OPEN = "i.status<>'CLOSED'";
+    private static final String SUMMARY_COUNTS = "COUNT(*) total,COUNT(CASE WHEN " + OPEN + " THEN 1 END) incomplete";
+    private static final String MONTH_COMPLETED = """
+            COUNT(CASE WHEN i.status IN ('RESOLVED','CLOSED') AND i.completion_date BETWEEN :monthStart AND :day
+              THEN 1 END) month_completed""";
     private static final String UNASSIGNED = """
             NOT EXISTS (SELECT 1 FROM t_presales_support_participant p WHERE p.support_id=i.id AND p.role='OWNER')
             """;
@@ -44,8 +48,18 @@ class PresalesCockpitReader {
     }
 
     PresalesCount summary(OverviewQuery query, String scope) {
-        return query.bind(jdbc, "WITH " + scope + "SELECT COUNT(*) total,COUNT(CASE WHEN " + OPEN
-                + " THEN 1 END) incomplete FROM scoped_presales i").query(PresalesCount.class).single();
+        return query.bind(jdbc, "WITH " + scope + "SELECT " + SUMMARY_COUNTS + " FROM scoped_presales i")
+                .query(PresalesCount.class).single();
+    }
+
+    PresalesSummary metricsSummary(OverviewQuery query, String scope, LocalDate day) {
+        query.put("monthStart", day.withDayOfMonth(1));
+        return query.bind(jdbc, "WITH " + scope + """
+                SELECT %s,
+                  COUNT(CASE WHEN i.proposed_on BETWEEN :monthStart AND :day THEN 1 END) month_total,
+                  %s
+                FROM scoped_presales i
+                """.formatted(SUMMARY_COUNTS, MONTH_COMPLETED)).query(PresalesSummary.class).single();
     }
 
     List<PresalesOwnerMetrics> byOwner(OverviewQuery query, String scope, LocalDate day) {
@@ -53,8 +67,7 @@ class PresalesCockpitReader {
         return query.bind(jdbc, "WITH " + scope + """
                 SELECT p.user_id owner_id,COALESCE(u.display_name,'未分派') display_name,u.user_no,
                   COUNT(CASE WHEN i.status<>'CLOSED' THEN 1 END) incomplete_count,
-                  COUNT(CASE WHEN i.status IN ('RESOLVED','CLOSED') AND i.completion_date BETWEEN :monthStart AND :day
-                    THEN 1 END) month_completed,
+                  %s,
                   COUNT(CASE WHEN i.status IN ('RESOLVED','CLOSED') AND i.completion_date BETWEEN :yearStart AND :day
                     THEN 1 END) year_completed
                 FROM scoped_presales i
@@ -63,7 +76,7 @@ class PresalesCockpitReader {
                 GROUP BY p.user_id,u.display_name,u.user_no
                 HAVING incomplete_count>0 OR month_completed>0 OR year_completed>0
                 ORDER BY p.user_id IS NULL,incomplete_count DESC,month_completed DESC,year_completed DESC,u.display_name,p.user_id
-                """).query(PresalesOwnerMetrics.class).list();
+                """.formatted(MONTH_COMPLETED)).query(PresalesOwnerMetrics.class).list();
     }
 
     List<IssueOwnerOption> ownerOptions(OverviewQuery query, String scope, boolean includeInactive) {

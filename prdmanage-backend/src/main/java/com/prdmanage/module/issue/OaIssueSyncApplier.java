@@ -293,7 +293,9 @@ class OaIssueSyncApplier {
     private static FrozenExpected frozenExpected(Item item, Stored issue, Source source, Status target) {
         var current = issue.expectedCompletionDate();
         var mapping = source.mapping();
-        if (source.mappingVersion() >= EXPECTED_DATE_MAPPING_VERSION && !OaIssueMerge.editable(target)) {
+        boolean protectedDate = mapping.historicalDatesFilled() && issue.status() == Status.CLOSED
+                && target == Status.CLOSED && !OaIssueLifecycle.hasCompletionDate(item);
+        if (protectedDate || source.mappingVersion() >= EXPECTED_DATE_MAPPING_VERSION && !OaIssueMerge.editable(target)) {
             return new FrozenExpected(current, mapping, false);
         }
         var expected = OaIssueMerge.expectedDate(item, current, mapping.fields().expectedCompletionDate());
@@ -322,7 +324,9 @@ class OaIssueSyncApplier {
         var item = batch.item();
         var issue = seen.issue();
         var source = seen.source();
-        var result = OaIssueLifecycle.evaluate(item, issue, issue != null && historicallyClosed(seen), fallbackProposedOn);
+        boolean historicalDatesFilled = source != null && source.mapping().historicalDatesFilled();
+        var result = OaIssueLifecycle.evaluate(item, issue, issue != null && historicallyClosed(seen),
+                historicalDatesFilled, fallbackProposedOn);
         boolean upgrading = source != null && source.mappingVersion() < MAPPING_VERSION
                 && (batch.replay() || source.hash().equals(batch.hash()));
         if (!upgrading || OaIssueLifecycle.archived(item) || item.date("SHIJWCRQ").value() != null) return result;

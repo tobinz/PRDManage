@@ -1,0 +1,8 @@
+{
+  "dispatcher_id": "/root",
+  "role": "ewan-plan-reviewer",
+  "skill": "ewan-plan-review",
+  "run_id": "workbench-20261209-review1",
+  "record_path": "plan/reviews/20261209-01-工作台优化/dispatch.json",
+  "record_sha256": "3dceb4e0385b8e6958eadd850fe56fe3dc1a49d01f8a678035b41e4d956ff335"
+}

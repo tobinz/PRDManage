@@ -1,0 +1,14 @@
+{
+  "plan": "/Users/software/PRDManage/plan/plan-20261209-01-工作台优化.md",
+  "shape": "document",
+  "repo": "/Users/software/PRDManage",
+  "stats": {
+    "lines": 184,
+    "headings": 15,
+    "stages": 0,
+    "tasks": 5,
+    "acceptance_items": 6
+  },
+  "errors": [],
+  "warnings": []
+}

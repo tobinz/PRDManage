@@ -14,6 +14,7 @@
   --el-fill-color-blank: var(--surface);
   --el-border-color: var(--border);
   --el-border-color-light: var(--border);
+  --el-border-color-lighter: var(--border);
 }
 [data-theme='deep-space-teal'] {
   --nav: #101a26;

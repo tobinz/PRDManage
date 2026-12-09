@@ -5,6 +5,7 @@ import { overviewApi, type WorkbenchPresales } from '../../api/overview'
 import BusinessStatus from '../../components/common/BusinessStatus.vue'
 import ListPager from '../../components/common/ListPager.vue'
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import type { EntityId } from '../../utils/decimalString'
 import { presalesStatuses } from '../presales/presentation'
 import IssueMonthlyChart from './IssueMonthlyChart.vue'
 import { presalesLink } from './navigation'
@@ -12,6 +13,7 @@ import WorkbenchOwnerPeriod from './WorkbenchOwnerPeriod.vue'
 import { useWorkbenchProgress } from './useWorkbenchProgress'
 
 const props = defineProps<{ refreshKey: number }>()
+defineEmits<{ person: [id: EntityId] }>()
 const route = useRoute()
 const { state, changeSize, changeSort, result, loading, failure, sort, load } = useWorkbenchProgress(
   'workbench-presales', () => props.refreshKey, 'month', ['PROPOSED_DESC', 'IMPORTANCE'], overviewApi.workbenchPresales,
@@ -44,13 +46,14 @@ function ownerLink(owner: WorkbenchPresales['currentByOwner'][number], overdue =
               <thead><tr><th scope="col" class="table-name">责任人</th><th scope="col">未关闭</th><th scope="col">逾期未关闭</th></tr></thead>
               <tbody>
                 <tr v-for="owner in result.currentByOwner" :key="owner.userId ?? 'unassigned'">
-                  <td class="table-name"><RouterLink class="text-button" :to="ownerLink(owner)">{{ owner.displayName }}</RouterLink>
+                  <td class="table-name"><button v-if="owner.userId" type="button" class="text-button overview-owner-name"
+                    @click="$emit('person', owner.userId)">{{ owner.displayName }}</button>
+                    <span v-else class="overview-owner-name">{{ owner.displayName }}</span>
                     <small v-if="owner.userNo">{{ owner.userNo }}</small></td>
-                  <td><RouterLink v-if="owner.openCount > 0" class="text-button" :to="ownerLink(owner)">{{ owner.openCount }}</RouterLink>
-                    <template v-else>{{ owner.openCount }}</template></td>
+                  <td><RouterLink class="text-button" :to="ownerLink(owner)">{{ owner.openCount }}</RouterLink></td>
                   <td :class="{ late: owner.overdueCount > 0 }">
-                    <RouterLink v-if="owner.overdueCount > 0" class="text-button" :to="ownerLink(owner, true)">{{ owner.overdueCount }}</RouterLink>
-                    <template v-else>{{ owner.overdueCount }}</template></td>
+                    <RouterLink class="text-button" :to="ownerLink(owner, true)">{{ owner.overdueCount }}</RouterLink>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -67,7 +70,7 @@ function ownerLink(owner: WorkbenchPresales['currentByOwner'][number], overdue =
                 @click="state.filters.period = 'year'">当年</button>
             </div>
           </header>
-          <WorkbenchOwnerPeriod :rows="period.byOwner" label="期间售前支持责任人" />
+          <WorkbenchOwnerPeriod :rows="period.byOwner" label="期间售前支持责任人" @person="$emit('person', $event)" />
         </section>
       </div>
 

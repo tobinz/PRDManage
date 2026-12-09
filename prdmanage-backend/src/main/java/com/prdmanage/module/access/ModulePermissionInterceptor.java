@@ -24,6 +24,7 @@ public class ModulePermissionInterceptor implements HandlerInterceptor {
             Map.entry("software-products", "PRODUCT"), Map.entry("device-models", "DEVICE_MODEL"),
             Map.entry("documents", "DOCUMENT"), Map.entry("comment-center", "COMMENT"),
             Map.entry("analytics", "ANALYTICS"), Map.entry("performance", "PERFORMANCE"),
+            Map.entry("performance-adjustments", "PERFORMANCE_ADJUSTMENT"),
             Map.entry("cockpit", "COCKPIT"));
     private final PermissionService permissions;
 
@@ -70,6 +71,7 @@ public class ModulePermissionInterceptor implements HandlerInterceptor {
 
     private static boolean isUpdate(String route) {
         return route.endsWith("/transitions") || route.endsWith("/batch-status") || route.endsWith("/historical-status")
+                || route.endsWith("/historical-dates")
                 || route.endsWith("/merge") || route.endsWith("/acceptance") || route.endsWith("/acknowledge")
                 || route.endsWith("/publish") || route.matches("/api/documents/[^/]+/versions");
     }

@@ -1,0 +1,15 @@
+{
+  "release_current": "v1.23.0",
+  "jar": "release/v1.23.0/application.jar",
+  "jar_sha256": "55f299f71643b804c083150f3d39b923d3cd5b28eaa2d899fbf43be5f4954d2a",
+  "class": "BOOT-INF/classes/com/prdmanage/module/issue/OaIssueSourceMapper$Mapping.class",
+  "class_sha256": "a85e1c30aff4b0dc56534015ebbaabf8e87f99efd6472bdc04049cb92217dafb",
+  "present_fields": [
+    "historicalClosed",
+    "closeNote"
+  ],
+  "absent_fields": [
+    "historicalDatesFilled"
+  ],
+  "method": "从现行发布包读取编译后的 OA 映射类并核对字段名，未启动服务"
+}

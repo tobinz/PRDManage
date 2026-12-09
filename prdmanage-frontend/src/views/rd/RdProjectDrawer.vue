@@ -10,7 +10,7 @@ import type { EntityId } from '../../utils/decimalString'
 import ProjectActions from './ProjectActions.vue'
 import ProjectInfo from './ProjectInfo.vue'
 
-const props = defineProps<{ projectId: EntityId | null; from?: string; restorationKey?: string }>()
+const props = defineProps<{ projectId: EntityId | null; from?: string; restorationKey?: string; readonly?: boolean }>()
 const emit = defineEmits<{ changed: []; removed: [] }>()
 const open = defineModel<boolean>({ required: true })
 const currentId = useDrawerReturn(props.restorationKey ?? 'rd-project-overview', 'rd-project', open, () => props.projectId)
@@ -66,7 +66,7 @@ onScopeDispose(() => { generation++ })
       <ProjectInfo v-if="project" :project="project" :parent-name="parentName" />
     </LoadFeedback>
     <template v-if="project" #footer>
-      <ProjectActions :project="project" compact @changed="reloadAndEmit" @removed="closeAndEmit" />
+      <ProjectActions v-if="!readonly" :project="project" compact @changed="reloadAndEmit" @removed="closeAndEmit" />
       <RouterLink class="button primary" :to="{ path: '/rd-projects/' + project.id, query: from ? { from } : undefined }">
         查看详情
       </RouterLink>

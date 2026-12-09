@@ -48,7 +48,7 @@ class DatabaseViewerMysql84IntegrationTest {
     }
 
     private static void assertSchemaAndRows(JdbcTemplate jdbc, DatabaseSchemaService schema, DatabaseRowQueryService rows) {
-        assertThat(schema.listTables(null, null).tableCount()).isEqualTo(59);
+        assertThat(schema.listTables(null, null).tableCount()).isEqualTo(60);
         var issue = schema.getTableSchema("t_issue");
         assertThat(issue.columns()).filteredOn(column -> column.columnName().equals("status")).singleElement()
                 .satisfies(column -> assertThat(column.collationName()).isEqualTo("ascii_bin"));
@@ -58,6 +58,21 @@ class DatabaseViewerMysql84IntegrationTest {
         assertThat(schema.getTableSchema("t_document").constraints()).anyMatch(constraint ->
                 constraint.constraintName().equals("ck_document_object") && constraint.detail().contains("target_type"));
         assertRdImportSchema(schema);
+        var adjustment = schema.getTableSchema("t_performance_adjustment");
+        assertThat(adjustment.columns()).hasSize(13).allSatisfy(column ->
+                assertThat(column.description()).containsPattern("[\\p{IsHan}]"));
+        assertThat(adjustment.constraints()).anyMatch(constraint ->
+                constraint.constraintName().equals("ck_perf_adj_score") && constraint.detail().contains("adjustment_score"));
+        assertThat(adjustment.columns()).filteredOn(column -> column.columnName().equals("business_key"))
+                .singleElement().satisfies(column -> assertThat(column.description()).isEqualTo("关联业务唯一键，其他类固定为 0"));
+        assertThat(adjustment.constraints()).anyMatch(constraint ->
+                constraint.constraintName().equals("uq_perf_adj_four_tuple") && constraint.constraintType().equals("UNIQUE"));
+        assertThat(adjustment.indexes()).filteredOn(index -> index.indexName().equals("uq_perf_adj_four_tuple"))
+                .singleElement().satisfies(index -> {
+                    assertThat(index.nonUnique()).isFalse();
+                    assertThat(index.columns()).extracting(DatabaseTypes.IndexColumn::columnName)
+                            .containsExactly("assessment_month", "module_type", "user_id", "business_key");
+                });
 
         jdbc.update("INSERT INTO t_number_sequence VALUES (?, 'VIEWER', 9007199254741001, UTC_TIMESTAMP(3))", SEQUENCE);
         try {
@@ -97,7 +112,7 @@ class DatabaseViewerMysql84IntegrationTest {
         assertThat(snapshot.workload()).hasNoNullFieldsOrProperties();
         assertThat(snapshot.innodb()).hasNoNullFieldsOrProperties();
         assertThat(snapshot.storageSummary()).hasNoNullFieldsOrProperties();
-        assertThat(snapshot.storageSummary().tableCount()).isEqualTo(59);
+        assertThat(snapshot.storageSummary().tableCount()).isEqualTo(60);
         System.out.printf("MySQL %s status captured at %s: %d tables, Hikari available, connections %d/%d, "
                         + "aborted %d/%d, buffer usage %s%%, hit %s%%%n",
                 snapshot.mysqlVersion(), snapshot.capturedAt(), snapshot.storageSummary().tableCount(),

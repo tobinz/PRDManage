@@ -10,6 +10,7 @@ import com.prdmanage.module.access.ObjectAccessService;
 import com.prdmanage.module.access.ObjectScopePolicy.SqlScope;
 import com.prdmanage.module.access.TargetType;
 import java.io.ByteArrayInputStream;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -21,7 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.AfterAll;
@@ -52,16 +53,25 @@ class PerformanceIntegrationTest {
     private static final String API = "/api/performance";
     private static final long ADMIN = 9_200_101;
     private static final long VIEWER = 9_200_102;
+    private static final long ASYMMETRIC_VIEWER = 9_200_104;
     private static final long ENGINEER = 9_007_199_254_741_993L;
     private static final long INHERITED = 9_200_103;
     private static final long DEPT_A = 9_200_111;
     private static final long DEPT_B = 9_200_112;
     private static final long ACL_ROLE = 9_200_121;
+    private static final long ASYMMETRIC_ROLE = 9_200_122;
     private static final long CROSS_MONTH = 9_200_131;
     private static final long OA_CLOSURE = 9_200_132;
     private static final long HISTORICAL = 9_200_133;
     private static final long REOPENED = 9_200_134;
     private static final long LEGACY = 9_200_135;
+    private static final long FUTURE_ACTUAL = 9_200_136;
+    private static final String ADJUSTMENT_NOTE = "绩效验收调整说明";
+    private static final List<String> METRIC_FIELDS = List.of("appliedCount", "carriedOverCount", "totalCount",
+            "completedCount", "overdueCompletedCount", "incompleteCount", "overdueIncompleteCount");
+    private static final List<String> EXPORT_HEADERS = List.of("人员", "登录账号", "所属部门", "当月申请数量",
+            "延续数量", "总任务数量", "当月完成数量", "逾期完成数量", "当月未完成数量", "逾期未完成数量",
+            "考核得分", "绩效调整", "最终得分");
     private static final LocalDate TODAY = LocalDate.of(2026, 11, 15);
 
     @Autowired JdbcTemplate jdbc;
@@ -74,6 +84,7 @@ class PerformanceIntegrationTest {
     private boolean fixtureStarted;
     private String adminToken;
     private String viewerToken;
+    private String asymmetricToken;
 
     @DynamicPropertySource
     static void isolation(DynamicPropertyRegistry properties) {
@@ -106,55 +117,133 @@ class PerformanceIntegrationTest {
     void prepare() throws Exception {
         assertThat(jdbc.queryForObject("SELECT DATABASE()", String.class)).isEqualTo(SCHEMA);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM t_issue", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM t_performance_adjustment", Integer.class)).isZero();
         fixtureStarted = true;
         String password = UUID.randomUUID().toString();
         String digest = new BCryptPasswordEncoder().encode(password);
         createPeople(digest);
         createIssues();
+        createAdjustments();
         adminToken = login("performance-admin", password);
         viewerToken = login("performance-viewer", password);
+        asymmetricToken = login("performance-asymmetric", password);
     }
 
     @Test
-    void reconcilesSixMetricsAcrossClosureSourcesAndReopenedHistory() throws Exception {
+    void reconcilesSevenMetricsUsingActualCompletionAtTheCutoff() throws Exception {
         var october = row("2026-10", adminToken);
-        assertCounts(october, 3, 1, 4, 2, 0, 2);
+        assertCounts(october, 3, 1, 4, 1, 0, 3, 2);
         assertMetrics("2026-10", october, adminToken);
-        assertThat(issueIds("2026-10", "INCOMPLETE", adminToken)).containsExactlyInAnyOrder(CROSS_MONTH, REOPENED);
-        var completed = issues("2026-10", "COMPLETED", adminToken).path("items");
-        assertThat(dateOf(completed, OA_CLOSURE)).isEqualTo("2026-10-09");
-        assertThat(dateOf(completed, LEGACY)).isEqualTo("2026-10-01");
+        var overdue = issues("2026-10", "OVERDUE_INCOMPLETE", adminToken).path("items");
+        assertThat(issueIds("2026-10", "OVERDUE_INCOMPLETE", adminToken))
+                .containsExactlyInAnyOrder(CROSS_MONTH, REOPENED);
+        assertThat(dateOf(overdue, CROSS_MONTH)).isEqualTo("2026-11-03");
+        assertThat(byId(overdue, CROSS_MONTH).has("effectiveCloseDate")).isFalse();
+        assertThat(byId(overdue, REOPENED).path("actualCompletionDate").isNull()).isTrue();
+        assertThat(issueIds("2026-10", "INCOMPLETE", adminToken)).contains(LEGACY);
         var november = row("2026-11", adminToken);
-        assertCounts(november, 0, 2, 2, 1, 1, 1);
+        assertCounts(november, 1, 3, 4, 1, 1, 3, 1);
         assertMetrics("2026-11", november, adminToken);
         assertThat(dateOf(issues("2026-11", "COMPLETED", adminToken).path("items"), CROSS_MONTH))
-                .isEqualTo("2026-11-02");
-        assertThat(issueIds("2026-11", "INCOMPLETE", adminToken)).containsExactly(REOPENED);
+                .isEqualTo("2026-11-03");
+        assertThat(issueIds("2026-11", "INCOMPLETE", adminToken))
+                .containsExactlyInAnyOrder(REOPENED, LEGACY, FUTURE_ACTUAL);
         var historical = row("2025-05", adminToken);
-        assertCounts(historical, 1, 0, 1, 1, 0, 0);
+        assertCounts(historical, 1, 0, 1, 1, 0, 0, 0);
         assertThat(dateOf(issues("2025-05", "COMPLETED", adminToken).path("items"), HISTORICAL))
                 .isEqualTo("2025-05-14");
     }
 
     @Test
-    void scoresEveryOverdueDayAndRespectsTheCurrentMonthCutoff() throws Exception {
+    void scoresFromTheMonthStartOrDueDateThroughTheObservedCompletionOrCutoff() throws Exception {
         var fromDefaultMonth = get(API, adminToken, 200).path("data");
         assertThat(fromDefaultMonth.path("month").textValue()).isEqualTo("2026-11");
-        var november = get(API + "/users/" + ENGINEER + "/score-detail", adminToken, 200).path("data");
+        var november = scoreDetail(ENGINEER, "2026-11", adminToken);
         assertThat(november.path("statEndDate").asText()).isEqualTo("2026-11-15");
-        assertThat(november.path("baseScore").asDouble()).isEqualTo(30);
-        assertThat(november.path("overdueDeduction").asDouble()).isEqualTo(11.5);
-        assertThat(november.path("noOverdueBonus").asDouble()).isZero();
-        assertThat(november.path("applicationBonus").asDouble()).isZero();
-        assertThat(november.path("score").asDouble()).isEqualTo(18.5);
-        assertThat(november.path("score").asDouble()).isEqualTo(row("2026-11", adminToken).path("score").asDouble());
-        var penalties = november.path("penalties");
-        assertThat(penalties).hasSize(2);
-        assertThat(byId(penalties, CROSS_MONTH).path("deduction").asDouble()).isEqualTo(1.5);
-        assertThat(byId(penalties, REOPENED).path("deduction").asDouble()).isEqualTo(10);
-        var october = get(API + "/users/" + ENGINEER + "/score-detail?month=2026-10", adminToken, 200).path("data");
+        assertScore(november, "baseScore", "30.0");
+        assertScore(november, "overdueDeduction", "8.0");
+        assertScore(november, "noOverdueBonus", "0.0");
+        assertScore(november, "applicationBonus", "0.0");
+        assertScore(november, "score", "22.0");
+        assertThat(november.path("score").decimalValue())
+                .isEqualByComparingTo(row("2026-11", adminToken).path("score").decimalValue());
+        assertThat(november.path("penalties")).hasSize(2);
+        assertPenalty(november, CROSS_MONTH, "1.0", "2026-11-03",
+                "实际完成 2026-11-03 − 考核月初 2026-11-01", "2 × 0.5 = 1.0");
+        assertPenalty(november, REOPENED, "7.0", null,
+                "统计截止 2026-11-15 − 考核月初 2026-11-01", "14 × 0.5 = 7.0");
+        var october = scoreDetail(ENGINEER, "2026-10", adminToken);
         assertThat(october.path("statEndDate").asText()).isEqualTo("2026-10-31");
-        assertThat(october.path("overdueDeduction").asDouble()).isEqualTo(3.0);
+        assertScore(october, "overdueDeduction", "3.0");
+        assertPenalty(october, CROSS_MONTH, "0.5", "2026-11-03",
+                "考核月末 2026-10-31 − 预计完成 2026-10-30", "1 × 0.5 = 0.5");
+        assertPenalty(october, REOPENED, "2.5", null,
+                "考核月末 2026-10-31 − 预计完成 2026-10-26", "5 × 0.5 = 2.5");
+    }
+
+    @Test
+    void doesNotCountFutureCompletionOrTasksInAnUnstartedMonth() throws Exception {
+        var incompleteOnly = scoreDetail(INHERITED, "2026-11", adminToken);
+        assertThat(incompleteOnly.path("penalties")).isEmpty();
+        assertScore(incompleteOnly, "overdueDeduction", "0.0");
+        assertScore(incompleteOnly, "noOverdueBonus", "0.0");
+        var future = row("2026-12", adminToken);
+        assertCounts(future, 0, 0, 0, 0, 0, 0, 0);
+        assertMetrics("2026-12", future, adminToken);
+        var detail = scoreDetail(ENGINEER, "2026-12", adminToken);
+        assertThat(detail.path("statEndDate").asText()).isEqualTo("2026-11-15");
+        assertThat(detail.path("penalties")).isEmpty();
+        assertScore(detail, "overdueDeduction", "0.0");
+        assertScore(detail, "noOverdueBonus", "0.0");
+        assertScore(scoreDetail(ENGINEER, "2025-05", adminToken), "noOverdueBonus", "5.0");
+    }
+
+    @Test
+    void reconcilesAdjustmentTotalsAndBoundsRegardlessOfDetailVisibility() throws Exception {
+        var october = scoreDetail(ENGINEER, "2026-10", adminToken);
+        assertScore(october, "adjustmentScore", "37.5");
+        assertScore(october, "finalScore", "60.0");
+        assertScore(october, "maxFinalScore", "60.0");
+        assertThat(october.path("adjustmentsVisible").asBoolean()).isTrue();
+        assertThat(october.path("adjustmentScopeAllowed").booleanValue()).isTrue();
+        assertThat(october.path("adjustmentCount").asInt()).isEqualTo(2);
+        assertThat(october.path("adjustments")).hasSize(2);
+        var issueAdjustment = byId(october.path("adjustments"), 9_200_141);
+        assertThat(issueAdjustment.path("description").asText()).isEqualTo(ADJUSTMENT_NOTE);
+        assertThat(issueAdjustment.path("adjustedBy").asText()).isEqualTo(Long.toString(ADMIN));
+        assertThat(issueAdjustment.path("businessReadable").asBoolean()).isTrue();
+        assertThat(issueAdjustment.path("businessName").asText()).isEqualTo("绩效验收工单");
+
+        var limited = scoreDetail(ENGINEER, "2026-10", asymmetricToken);
+        assertScore(limited, "adjustmentScore", "37.5");
+        assertScore(limited, "finalScore", "60.0");
+        assertThat(limited.path("adjustmentCount").asInt()).isEqualTo(2);
+        assertThat(limited.path("adjustmentsVisible").asBoolean()).isFalse();
+        assertThat(limited.path("adjustmentScopeAllowed").booleanValue()).isFalse();
+        assertThat(limited.path("adjustments")).isEmpty();
+        assertThat(limited.toString()).doesNotContain(ADJUSTMENT_NOTE, "adjustedBy");
+        assertThat(scoreDetail(ENGINEER, "2026-10", viewerToken).path("adjustmentsVisible").asBoolean()).isFalse();
+
+        assertScore(scoreDetail(ENGINEER, "2026-11", adminToken), "adjustmentScore", "-50.0");
+        assertScore(scoreDetail(ENGINEER, "2026-11", adminToken), "finalScore", "0.0");
+        assertScore(row("2026-11", adminToken), "finalScore", "0.0");
+        assertScore(row("2026-10", asymmetricToken), "finalScore", "60.0");
+    }
+
+    @Test
+    void exposesTheExactPenaltyAdjustmentIdOnlyWithAdjustmentDetailsAccess() throws Exception {
+        var admin = scoreDetail(ENGINEER, "2026-10", adminToken);
+        var adjusted = byId(admin.path("penalties"), CROSS_MONTH);
+        assertScore(adjusted, "adjustmentScore", "50.0");
+        assertThat(adjusted.path("adjustmentId").textValue()).isEqualTo("9200141");
+        var untreated = byId(admin.path("penalties"), REOPENED);
+        assertThat(untreated.path("adjustmentId").isNull()).isTrue();
+        assertThat(untreated.path("adjustmentScore").isNull()).isTrue();
+
+        var limited = scoreDetail(ENGINEER, "2026-10", asymmetricToken);
+        var masked = byId(limited.path("penalties"), CROSS_MONTH);
+        assertScore(masked, "adjustmentScore", "50.0");
+        assertThat(masked.path("adjustmentId").isNull()).isTrue();
     }
 
     @Test
@@ -165,7 +254,7 @@ class PerformanceIntegrationTest {
                 .map(item -> item.path("userId").textValue())).containsExactlyInAnyOrder("" + ENGINEER, "" + INHERITED);
         var viewer = get(API + "?includeInactive=true", viewerToken, 200).path("data");
         assertThat(viewer.path("total").asInt()).isOne();
-        assertCounts(row("2026-10", viewerToken), 1, 0, 1, 0, 0, 1);
+        assertCounts(row("2026-10", viewerToken), 1, 0, 1, 0, 0, 1, 1);
         assertThat(issueIds("2026-10", "TOTAL", viewerToken)).containsExactly(REOPENED);
         get(API + "/users/" + INHERITED + "/score-detail", viewerToken, 404);
         get(API + "/users/" + VIEWER + "/issues?metric=TOTAL", adminToken, 404);
@@ -178,11 +267,13 @@ class PerformanceIntegrationTest {
         var direct = send(API + "/exports", adminToken, exportBody("CSV", false), 200);
         var generic = send("/api/exports", adminToken, exportBody("CSV", true), 200);
         assertThat(direct.body()).isEqualTo(generic.body());
-        assertThat(new String(direct.body(), StandardCharsets.UTF_8)).contains("绩效验收研发", "27.0")
-                .doesNotContain("performance-inherited");
+        var listed = row("2026-10", adminToken);
+        var expected = List.of(EXPORT_HEADERS, exportValues(listed));
+        assertThat(csvRows(direct.body())).isEqualTo(expected);
         var workbookDirect = send(API + "/exports", adminToken, exportBody("XLSX", false), 200);
         var workbookGeneric = send("/api/exports", adminToken, exportBody("XLSX", true), 200);
-        assertThat(workbookRows(workbookDirect.body())).isEqualTo(workbookRows(workbookGeneric.body()));
+        assertThat(workbookRows(workbookDirect.body())).isEqualTo(expected);
+        assertThat(workbookRows(workbookGeneric.body())).isEqualTo(expected);
         send(API + "/exports", viewerToken, exportBody("CSV", false), 403);
         send("/api/exports", viewerToken, exportBody("XLSX", true), 403);
     }
@@ -194,10 +285,24 @@ class PerformanceIntegrationTest {
         var departmentScope = new SqlScope("u.department_id IN (:performanceDepartmentIds)",
                 Map.of("performanceDepartmentIds", List.of(DEPT_A)));
         var filter = new PerformanceMapper.PeopleFilter(null, true, departmentScope, null);
-        var query = PerformanceMapper.totalsQuery(filter, PerformanceTypes.Period.of("2026-11", TODAY), issueScope, 0, 10);
+        var period = PerformanceEvaluationRules.AssessmentPeriod.of("2026-11", TODAY);
+        var query = PerformanceMapper.totalsQuery(filter, period, issueScope, 0, 10);
         String explain = sql.sql("EXPLAIN ANALYZE " + query.sql()).params(query.parameters()).query(String.class).single();
-        assertThat(explain).contains("actual time=", "owner");
+        assertThat(explain).contains("actual time=").containsPattern("(?i)index lookup on (owner|i|a) using ");
         System.out.println("绩效月度汇总 EXPLAIN ANALYZE\n" + explain);
+    }
+
+    private static List<String> exportValues(JsonNode row) {
+        return Stream.concat(
+                Stream.of("displayName", "userNo", "departmentName"),
+                Stream.concat(METRIC_FIELDS.stream(),
+                        Stream.of("score", "adjustmentScore", "finalScore")))
+                .map(key -> row.path(key).asText()).toList();
+    }
+
+    private static List<List<String>> csvRows(byte[] body) {
+        return new String(body, StandardCharsets.UTF_8).substring(1).lines()
+                .map(line -> List.of(line.substring(1, line.length() - 1).split("\",\""))).toList();
     }
 
     private Map<String, Object> exportBody(String format, boolean generic) {
@@ -218,10 +323,12 @@ class PerformanceIntegrationTest {
     }
 
     private void assertMetrics(String month, JsonNode row, String token) throws Exception {
-        var metrics = List.of("APPLIED", "CARRIED_OVER", "TOTAL", "COMPLETED", "OVERDUE_COMPLETED", "INCOMPLETE");
+        var metrics = PerformanceTypes.Metric.values();
         var counts = counts(row);
-        for (int i = 0; i < metrics.size(); i++) {
-            assertThat(issues(month, metrics.get(i), token).path("total").asInt()).as(metrics.get(i)).isEqualTo(counts.get(i));
+        for (int i = 0; i < metrics.length; i++) {
+            var result = issues(month, metrics[i].name(), token);
+            assertThat(result.path("total").asInt()).as(metrics[i].name()).isEqualTo(counts.get(i));
+            assertThat(result.path("items")).hasSize(counts.get(i));
         }
     }
 
@@ -232,8 +339,7 @@ class PerformanceIntegrationTest {
     }
 
     private static List<Integer> counts(JsonNode row) {
-        return List.of("appliedCount", "carriedOverCount", "totalCount", "completedCount", "overdueCompletedCount", "incompleteCount")
-                .stream().map(field -> row.path(field).asInt(-1)).toList();
+        return METRIC_FIELDS.stream().map(field -> row.path(field).asInt(-1)).toList();
     }
 
     private JsonNode row(String month, String token) throws Exception {
@@ -254,12 +360,28 @@ class PerformanceIntegrationTest {
     }
 
     private static String dateOf(JsonNode items, long id) {
-        return byId(items, id).path("effectiveCloseDate").textValue();
+        return byId(items, id).path("actualCompletionDate").textValue();
     }
 
     private static JsonNode byId(JsonNode items, long id) {
-        return IntStream.range(0, items.size()).mapToObj(items::get)
+        return StreamSupport.stream(items.spliterator(), false)
                 .filter(item -> item.path("id").asText().equals("" + id)).findFirst().orElseThrow();
+    }
+
+    private JsonNode scoreDetail(long person, String month, String token) throws Exception {
+        return get(API + "/users/" + person + "/score-detail?month=" + month, token, 200).path("data");
+    }
+
+    private static void assertScore(JsonNode data, String field, String score) {
+        assertThat(data.path(field).isNumber()).as(field).isTrue();
+        assertThat(data.path(field).decimalValue()).as(field).isEqualByComparingTo(new BigDecimal(score));
+    }
+
+    private static void assertPenalty(JsonNode data, long issue, String deduction, String completion, String... notes) {
+        var penalty = byId(data.path("penalties"), issue);
+        assertScore(penalty, "deduction", deduction);
+        assertThat(penalty.path("actualCompletionDate").textValue()).isEqualTo(completion);
+        assertThat(penalty.path("deductionNote").asText()).contains(notes);
     }
 
     private JsonNode get(String path, String token, int expected) throws Exception {
@@ -286,6 +408,7 @@ class PerformanceIntegrationTest {
         department(DEPT_B, "performance-dept-b");
         user(ADMIN, "performance-admin", "绩效验收管理员", DEPT_A, true, "ACTIVE", digest);
         user(VIEWER, "performance-viewer", "绩效验收查看员", DEPT_A, false, "ACTIVE", digest);
+        user(ASYMMETRIC_VIEWER, "performance-asymmetric", "绩效验收受限查看员", DEPT_A, false, "ACTIVE", digest);
         user(ENGINEER, "performance-engineer", "绩效验收研发", DEPT_A, false, "ACTIVE", digest);
         user(INHERITED, "performance-inherited", "绩效验收继承角色", DEPT_B, false, "DISABLED", null);
         jdbc.update("""
@@ -296,24 +419,42 @@ class PerformanceIntegrationTest {
                 INSERT INTO t_department_role(department_id,role_id,create_time)
                 SELECT ?,id,UTC_TIMESTAMP(3) FROM t_role WHERE role_code='RD_ENGINEER'
                 """, DEPT_B);
-        jdbc.update("""
-                INSERT INTO t_role(id,role_code,name,role_source,status,create_time,update_time)
-                VALUES (?,'PERFORMANCE_IT_VIEWER','绩效范围验收','CUSTOM','ACTIVE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
-                """, ACL_ROLE);
-        jdbc.update("INSERT INTO t_user_role(user_id,role_id,create_time) VALUES (?,?,UTC_TIMESTAMP(3))", VIEWER, ACL_ROLE);
-        grant("PERFORMANCE", "DEPT_ONLY");
-        grant("ISSUE", "SELF");
+        viewerRole(ACL_ROLE, VIEWER, "PERFORMANCE_IT_VIEWER");
+        grant(ACL_ROLE, "PERFORMANCE", "DEPT_ONLY");
+        grant(ACL_ROLE, "ISSUE", "SELF");
+        viewerRole(ASYMMETRIC_ROLE, ASYMMETRIC_VIEWER, "PERFORMANCE_IT_ASYMMETRIC");
+        grant(ASYMMETRIC_ROLE, "PERFORMANCE", "DEPT_ONLY");
+        grant(ASYMMETRIC_ROLE, "ISSUE", "ALL");
+        grant(ASYMMETRIC_ROLE, "PERFORMANCE_ADJUSTMENT", "SELF");
     }
 
-    private void grant(String module, String scope) {
+    private void viewerRole(long role, long viewer, String code) {
+        jdbc.update("""
+                INSERT INTO t_role(id,role_code,name,role_source,status,create_time,update_time)
+                VALUES (?,?,'绩效范围验收','CUSTOM','ACTIVE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """, role, code);
+        jdbc.update("INSERT INTO t_user_role(user_id,role_id,create_time) VALUES (?,?,UTC_TIMESTAMP(3))", viewer, role);
+    }
+
+    private void grant(long role, String module, String scope) {
         jdbc.update("""
                 INSERT INTO t_role_permission(role_id,module_code,permission_kind,permission_code,create_time)
                 VALUES (?,?,'ACTION','VIEW',UTC_TIMESTAMP(3))
-                """, ACL_ROLE, module);
+                """, role, module);
         jdbc.update("""
                 INSERT INTO t_role_data_scope(role_id,module_code,scope_code,create_time,update_time)
                 VALUES (?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
-                """, ACL_ROLE, module, scope);
+                """, role, module, scope);
+    }
+
+    private void createAdjustments() {
+        jdbc.update("""
+                INSERT INTO t_performance_adjustment(id,user_id,assessment_month,module_type,business_id,adjustment_score,
+                    description,adjusted_by,adjusted_on,create_time,update_time)
+                VALUES (9200141,?,'202610','ISSUE',?,50.0,?,?,'2026-11-15',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3)),
+                       (9200142,?,'202610','OTHER',NULL,-12.5,'绩效验收调整二',?,'2026-11-15',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3)),
+                       (9200143,?,'202611','OTHER',NULL,-50.0,'绩效验收扣分',?,'2026-11-15',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """, ENGINEER, CROSS_MONTH, ADJUSTMENT_NOTE, ADMIN, ENGINEER, ADMIN, ENGINEER, ADMIN);
     }
 
     private void department(long id, String code) {
@@ -331,11 +472,13 @@ class PerformanceIntegrationTest {
     }
 
     private void createIssues() {
-        issue(CROSS_MONTH, "CLOSED", "2026-10-12", "2026-10-30", "2026-10-31", "2026-11-02", "2026-11-02 01:00:00");
+        issue(CROSS_MONTH, "RESOLVED", "2026-10-12", "2026-10-30", "2026-11-03", null, "2026-11-03 01:00:00");
         issue(OA_CLOSURE, "CLOSED", "2026-10-07", "2026-10-10", "2026-10-09", null, "2026-11-01 01:00:00");
         issue(HISTORICAL, "CLOSED", "2025-05-01", "2025-05-20", "2025-05-14", "2026-11-04", "2026-11-04 01:00:00");
         issue(REOPENED, "IN_PROGRESS", "2026-10-05", "2026-10-26", null, null, "2026-11-05 01:00:00");
         issue(LEGACY, "CLOSED", "2026-09-29", null, null, null, "2026-09-30 16:30:00");
+        issue(FUTURE_ACTUAL, "CLOSED", "2026-11-05", "2026-11-18", "2026-11-22", "2026-11-22", "2026-11-05 01:00:00");
+        participant(FUTURE_ACTUAL, INHERITED);
         participant(REOPENED, VIEWER);
         jdbc.update("""
                 INSERT INTO t_issue_oa_source(issue_id,danh,raw_rows,synced_at,content_hash,applied_values)
@@ -369,16 +512,17 @@ class PerformanceIntegrationTest {
     @AfterAll
     void clearFixtures() {
         if (!fixtureStarted) return;
-        jdbc.update("DELETE FROM t_issue_transition WHERE issue_id BETWEEN ? AND ?", CROSS_MONTH, LEGACY);
-        jdbc.update("DELETE FROM t_operation_log WHERE actor_id IN (?,?)", ADMIN, VIEWER);
+        jdbc.update("DELETE FROM t_performance_adjustment WHERE id BETWEEN 9200141 AND 9200143");
+        jdbc.update("DELETE FROM t_issue_transition WHERE issue_id BETWEEN ? AND ?", CROSS_MONTH, FUTURE_ACTUAL);
+        jdbc.update("DELETE FROM t_operation_log WHERE actor_id IN (?,?,?)", ADMIN, VIEWER, ASYMMETRIC_VIEWER);
         jdbc.update("DELETE FROM t_issue_oa_source WHERE issue_id=?", OA_CLOSURE);
-        jdbc.update("DELETE FROM t_issue_participant WHERE issue_id BETWEEN ? AND ?", CROSS_MONTH, LEGACY);
-        jdbc.update("DELETE FROM t_issue WHERE id BETWEEN ? AND ?", CROSS_MONTH, LEGACY);
-        jdbc.update("DELETE FROM t_user_role WHERE user_id IN (?,?,?,?)", ADMIN, VIEWER, ENGINEER, INHERITED);
-        jdbc.update("DELETE FROM t_user WHERE id IN (?,?,?,?)", ADMIN, VIEWER, ENGINEER, INHERITED);
+        jdbc.update("DELETE FROM t_issue_participant WHERE issue_id BETWEEN ? AND ?", CROSS_MONTH, FUTURE_ACTUAL);
+        jdbc.update("DELETE FROM t_issue WHERE id BETWEEN ? AND ?", CROSS_MONTH, FUTURE_ACTUAL);
+        jdbc.update("DELETE FROM t_user_role WHERE user_id IN (?,?,?,?,?)", ADMIN, VIEWER, ASYMMETRIC_VIEWER, ENGINEER, INHERITED);
+        jdbc.update("DELETE FROM t_user WHERE id IN (?,?,?,?,?)", ADMIN, VIEWER, ASYMMETRIC_VIEWER, ENGINEER, INHERITED);
         jdbc.update("DELETE FROM t_department_role WHERE department_id IN (?,?)", DEPT_A, DEPT_B);
         jdbc.update("DELETE FROM t_department WHERE id IN (?,?)", DEPT_A, DEPT_B);
-        jdbc.update("DELETE FROM t_role WHERE id=?", ACL_ROLE);
+        jdbc.update("DELETE FROM t_role WHERE id IN (?,?)", ACL_ROLE, ASYMMETRIC_ROLE);
     }
 
     @TestConfiguration

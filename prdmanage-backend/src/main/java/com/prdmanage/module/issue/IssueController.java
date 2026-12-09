@@ -22,13 +22,15 @@ class IssueController {
     private final IssueTransitions transitions;
     private final IssueBulkStatusService bulkStatus;
     private final IssueHistoricalStatusService historical;
+    private final IssueHistoricalDateService historicalDates;
 
     IssueController(IssueService issues, IssueTransitions transitions, IssueBulkStatusService bulkStatus,
-                    IssueHistoricalStatusService historical) {
+                    IssueHistoricalStatusService historical, IssueHistoricalDateService historicalDates) {
         this.issues = issues;
         this.transitions = transitions;
         this.bulkStatus = bulkStatus;
         this.historical = historical;
+        this.historicalDates = historicalDates;
     }
 
     @GetMapping
@@ -91,6 +93,19 @@ class IssueController {
     Result<HistoricalStatusResult> historicalStatus(@AuthenticationPrincipal CurrentUser actor,
                                                     @Valid @RequestBody HistoricalStatusRequest request) {
         return Result.ok(historical.execute(actor, request));
+    }
+
+    @GetMapping("/historical-dates/candidates")
+    Result<HistoricalDateCandidatePage> historicalDateCandidates(@AuthenticationPrincipal CurrentUser actor,
+            @RequestParam(required = false) String cutoffDate, @RequestParam(defaultValue = "1") int pageNum,
+            @RequestParam(defaultValue = "10") int pageSize) {
+        return Result.ok(historicalDates.candidates(actor, cutoffDate, pageNum, pageSize));
+    }
+
+    @PostMapping("/historical-dates")
+    Result<HistoricalStatusResult> historicalDates(@AuthenticationPrincipal CurrentUser actor,
+                                                   @Valid @RequestBody HistoricalStatusRequest request) {
+        return Result.ok(historicalDates.execute(actor, request));
     }
 
     @GetMapping("/{id}")
