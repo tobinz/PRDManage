@@ -3,9 +3,11 @@ package com.prdmanage.module.performance;
 import static com.prdmanage.module.performance.PerformanceEvaluationRules.deduction;
 
 import com.prdmanage.module.performance.PerformanceEvaluationRules.AssessmentPeriod;
+import com.prdmanage.module.performance.PerformanceTaskMapper.TaskPenaltyRow;
 import com.prdmanage.module.performance.PerformanceTypes.Issue;
 import com.prdmanage.module.performance.PerformanceTypes.Totals;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 
 final class PerformanceScorer {
 
@@ -34,6 +36,19 @@ final class PerformanceScorer {
         return BASE.subtract(deduction(overdueDays)).max(ZERO);
     }
 
+    static TaskScore calculateTask(long overdueDays) {
+        return new TaskScore(BASE, BigInteger.valueOf(overdueDays), deduction(overdueDays), taskScore(overdueDays));
+    }
+
+    static String taskDeductionNote(AssessmentPeriod period, TaskPenaltyRow row, BigDecimal deduction) {
+        var firstOverdueDay = row.plannedEndDate().plusDays(1);
+        var start = firstOverdueDay.isBefore(period.monthStart()) ? period.monthStart() : firstOverdueDay;
+        var end = row.completed() ? row.actualEndDate() : period.statEndDate();
+        String kind = row.completed() ? "逾期完成" : "逾期未完成";
+        return "%s：%s 至 %s（含首尾）共 %d 天，扣 %s 分"
+                .formatted(kind, start, end, row.overdueDays(), deduction.toPlainString());
+    }
+
     static BigDecimal finalScore(BigDecimal rawScore, BigDecimal adjustmentScore) {
         return rawScore.add(adjustmentScore).max(ZERO).min(MAX_FINAL).setScale(1);
     }
@@ -54,5 +69,8 @@ final class PerformanceScorer {
 
     record Score(BigDecimal baseScore, BigDecimal overdueDeduction, BigDecimal noOverdueBonus,
                  BigDecimal applicationBonus, BigDecimal score) {
+    }
+
+    record TaskScore(BigDecimal baseScore, BigInteger overdueDays, BigDecimal overdueDeduction, BigDecimal score) {
     }
 }

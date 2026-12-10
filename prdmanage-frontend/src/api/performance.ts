@@ -2,7 +2,7 @@ import { request } from '../utils/http'
 import type { EntityId } from '../utils/decimalString'
 import type { IssueStatus } from './issue'
 import type { AdjustmentModuleType } from './performanceAdjustment'
-import type { PageQuery } from './rd'
+import type { PageQuery, TaskStatus } from './rd'
 import type { Page } from './system'
 
 export const performanceMetrics = {
@@ -16,7 +16,21 @@ export const performanceMetrics = {
 } as const
 
 export type PerformanceMetric = keyof typeof performanceMetrics
-type CountField = typeof performanceMetrics[PerformanceMetric]['key']
+
+export const performanceTaskMetrics = {
+  TOTAL: { ...performanceMetrics.TOTAL, label: '当月任务数' },
+  COMPLETED: performanceMetrics.COMPLETED,
+  OVERDUE_COMPLETED: performanceMetrics.OVERDUE_COMPLETED,
+  INCOMPLETE: performanceMetrics.INCOMPLETE,
+  OVERDUE_INCOMPLETE: performanceMetrics.OVERDUE_INCOMPLETE,
+} as const
+
+export type PerformanceTaskMetric = keyof typeof performanceTaskMetrics
+type TaskCountField = typeof performanceTaskMetrics[PerformanceTaskMetric]['key']
+
+export function isPerformanceTaskMetric(value: unknown): value is PerformanceTaskMetric {
+  return typeof value === 'string' && Object.hasOwn(performanceTaskMetrics, value)
+}
 
 export interface PerformancePerson {
   userId: EntityId
@@ -27,7 +41,7 @@ export interface PerformancePerson {
   employmentStatus: 'IN_SERVICE' | 'LEFT'
 }
 
-export interface PerformanceTaskRow extends PerformancePerson, Record<Exclude<CountField, 'appliedCount' | 'carriedOverCount'>, number> {
+export interface PerformanceTaskRow extends PerformancePerson, Record<TaskCountField, number> {
   score: number
   adjustmentScore: number
   finalScore: number
@@ -41,6 +55,7 @@ export interface PerformancePeopleFilter {
 }
 
 export type PerformanceDimension = 'ISSUE' | 'TASK' | 'TOTAL'
+export type AdjustmentDimension = Exclude<PerformanceDimension, 'TOTAL'>
 
 export interface PerformanceAnalysisQuery extends PerformancePeopleFilter {
   month: string
@@ -93,15 +108,13 @@ export interface ScoreAdjustmentItem {
   adjustedOn: string
 }
 
-export interface ScoreDetail {
+interface ScoreSummary {
   month: string
   statEndDate: string
   userId: EntityId
   displayName: string
   baseScore: number
   overdueDeduction: number
-  noOverdueBonus: number
-  applicationBonus: number
   score: number
   adjustmentScore: number
   finalScore: number
@@ -110,7 +123,44 @@ export interface ScoreDetail {
   adjustmentsVisible: boolean
   adjustmentScopeAllowed: boolean
   adjustments: ScoreAdjustmentItem[]
+}
+
+export interface ScoreDetail extends ScoreSummary {
+  noOverdueBonus: number
+  applicationBonus: number
   penalties: PerformancePenalty[]
+}
+
+interface PerformanceTaskPenalty {
+  id: EntityId
+  taskNo: string
+  name: string
+  status: TaskStatus
+  archived: boolean
+  completed: boolean
+  plannedEndDate: string | null
+  actualEndDate: string | null
+  overdueDays: number
+  deduction: number
+  deductionNote: string
+}
+
+export interface TaskScoreDetail extends ScoreSummary {
+  overdueDays: number
+  tasksVisible: boolean
+  penalties: PerformanceTaskPenalty[]
+}
+
+export interface MonthlyAdjustments {
+  month: string
+  dimension: AdjustmentDimension
+  userId: EntityId
+  displayName: string
+  adjustmentScore: number
+  adjustmentCount: number
+  adjustmentsVisible: boolean
+  adjustmentScopeAllowed: boolean
+  items: ScoreAdjustmentItem[]
 }
 
 interface PerformanceQuery extends PageQuery, PerformancePeopleFilter {
@@ -133,6 +183,12 @@ export const performanceApi = {
   }),
   scoreDetail: (userId: EntityId, month: string) => request<ScoreDetail>({
     url: `/performance/users/${userId}/score-detail`, params: { month },
+  }),
+  taskScoreDetail: (userId: EntityId, month: string) => request<TaskScoreDetail>({
+    url: `/performance/users/${userId}/task-score-detail`, params: { month },
+  }),
+  monthlyAdjustments: (userId: EntityId, month: string, dimension: AdjustmentDimension) => request<MonthlyAdjustments>({
+    url: `/performance/users/${userId}/adjustments`, params: { month, dimension },
   }),
   issues: (userId: EntityId, params: PageQuery & { month: string; metric: PerformanceMetric }) =>
     request<Page<PerformanceIssue>>({ url: `/performance/users/${userId}/issues`, params }),

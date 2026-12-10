@@ -12,6 +12,7 @@ import com.prdmanage.module.access.ObjectAccessService;
 import com.prdmanage.module.access.ObjectKey;
 import com.prdmanage.module.file.FileBindingService;
 import com.prdmanage.module.file.UploadPurpose;
+import com.prdmanage.module.performance.PerformanceTaskSelection;
 import com.prdmanage.module.rd.RdProjectLocks.ProjectState;
 import com.prdmanage.module.rd.RdTaskMapper.LockedTask;
 import com.prdmanage.module.rd.RdTaskMapper.TaskLinks;
@@ -57,11 +58,13 @@ class RdTaskService {
     private final RdTaskPredecessors predecessors;
     private final RdCascadeDeleteService cascade;
     private final RdTaskSummaryMapper summaries;
+    private final PerformanceTaskSelection assessments;
 
     RdTaskService(RdTaskMapper tasks, RdTaskRelations relations, RdTaskLocks locks, ObjectAccessService access,
                   FileBindingService files, NumberSequenceService sequences, SystemLookups lookups,
                   OperationAudit audit, BusinessClock clock, TransactionTemplate transaction,
                   RdTaskPredecessors predecessors, RdCascadeDeleteService cascade, RdTaskSummaryMapper summaries,
+                  PerformanceTaskSelection assessments,
                   @Value("${prdmanage.cockpit.issue-super-overdue-days}") int superOverdueDays) {
         this.tasks = tasks;
         this.relations = relations;
@@ -76,18 +79,16 @@ class RdTaskService {
         this.predecessors = predecessors;
         this.cascade = cascade;
         this.summaries = summaries;
+        this.assessments = assessments;
         this.writes = new TransactionTemplate(transaction.getTransactionManager());
         writes.setIsolationLevel(TransactionTemplate.ISOLATION_READ_COMMITTED);
     }
 
     @Transactional(readOnly = true)
     public PageResult<Task> list(CurrentUser actor, RdTaskFilter filter, String sort, int pageNum, int pageSize) {
-        if (filter.projectId() != null) {
-            access.requireReadable(actor, new ObjectKey(RD_PROJECT, filter.projectId()));
-        }
         long offset = RdQueries.offset(pageNum, pageSize);
         var businessDate = clock.businessDate();
-        var query = filter.query(actor, access, businessDate, superOverdueDays);
+        var query = filter.listQuery(actor, access, businessDate, superOverdueDays, assessments);
         var rows = tasks.list(query, RdTaskFilter.order(sort, filter.includeArchived()), offset, pageSize, businessDate);
         var items = tasks.enrich(rows, access.scope(actor, RD_TASK, "predecessor"));
         return new PageResult<>(items, tasks.count(query), pageNum, pageSize);

@@ -149,7 +149,8 @@ class RdProjectWorkController {
                                   @RequestParam(defaultValue = "10") int pageSize) {
         var filter = new RdTaskFilter(q, projectId, packageId, ownerId, RdTaskFilter.parseStatuses(status),
                 plannedEndBefore, mine, true, overdue, superOverdue, completedFrom, completedTo,
-                participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly, false);
+                participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly,
+                false, null);
         return Result.ok(tasks.list(actor, filter, sort, pageNum, pageSize));
     }
 

@@ -1,19 +1,14 @@
 <script setup lang="ts">
-import { type PerformanceTaskRow } from '../../api/performance'
+import { performanceTaskMetrics, type PerformanceTaskMetric, type PerformanceTaskRow } from '../../api/performance'
 import BusinessResults from '../../components/common/BusinessResults.vue'
 import { formatAdjustmentScore } from '../performanceAdjustment/presentation'
 import PerformancePersonCell from './PerformancePersonCell.vue'
 
-defineProps<{ rows: PerformanceTaskRow[]; total: number; pageNum: number; pageSize: number; loading: boolean; failure: string }>()
-defineEmits<{ retry: []; page: [number]; size: [number]; person: [PerformanceTaskRow]; analyze: [PerformanceTaskRow] }>()
-
-const counts = {
-  totalCount: '当月任务数',
-  completedCount: '当月完成数量',
-  overdueCompletedCount: '逾期完成数量',
-  incompleteCount: '当月未完成数量',
-  overdueIncompleteCount: '逾期未完成数量',
-} as const
+defineProps<{ rows: PerformanceTaskRow[]; total: number; pageNum: number; pageSize: number; loading: boolean;
+  failure: string; canViewTasks: boolean; canViewAdjustments: boolean }>()
+defineEmits<{ retry: []; page: [number]; size: [number]; person: [PerformanceTaskRow]; analyze: [PerformanceTaskRow];
+  metric: [PerformanceTaskRow, PerformanceTaskMetric]; score: [PerformanceTaskRow];
+  adjustment: [PerformanceTaskRow, MouseEvent] }>()
 </script>
 
 <template>
@@ -25,7 +20,7 @@ const counts = {
         <tr>
           <th scope="col" class="table-name">人员</th>
           <th scope="col">分析</th>
-          <th v-for="(label, key) in counts" :key="key" scope="col" class="number">{{ label }}</th>
+          <th v-for="metric in performanceTaskMetrics" :key="metric.key" scope="col" class="number">{{ metric.label }}</th>
           <th scope="col" class="number">考核得分</th>
           <th scope="col" class="number">绩效调整</th>
           <th scope="col" class="number">最终得分</th>
@@ -36,10 +31,28 @@ const counts = {
           <td class="table-name"><PerformancePersonCell :person="row" @open="$emit('person', row)" /></td>
           <td><button class="text-button" type="button" :aria-label="`${row.displayName} 绩效分析`"
             @click="$emit('analyze', row)">分析</button></td>
-          <td v-for="(_label, key) in counts" :key="key" class="number">{{ row[key] }}</td>
-          <td class="number">{{ row.score.toFixed(1) }}</td>
-          <td class="number">{{ formatAdjustmentScore(row.adjustmentScore) }}</td>
-          <td class="number"><strong>{{ row.finalScore.toFixed(1) }}</strong></td>
+          <td v-for="(metric, code) in performanceTaskMetrics" :key="code" class="number">
+            <button v-if="canViewTasks && row[metric.key] > 0" type="button" class="text-button metric-link"
+              :aria-label="`${row.displayName} ${metric.label} ${row[metric.key]} 条`"
+              @click="$emit('metric', row, code)">{{ row[metric.key] }}</button>
+            <template v-else>{{ row[metric.key] }}</template>
+          </td>
+          <td class="number">
+            <button class="text-button metric-link" type="button"
+              :aria-label="`${row.displayName} 考核得分 ${row.score.toFixed(1)}`"
+              @click="$emit('score', row)">{{ row.score.toFixed(1) }}</button>
+          </td>
+          <td class="number">
+            <button v-if="canViewAdjustments && row.adjustmentScore !== 0" class="text-button metric-link" type="button"
+              :aria-label="`${row.displayName} 绩效调整 ${formatAdjustmentScore(row.adjustmentScore)} 分`"
+              @click="$emit('adjustment', row, $event)">{{ formatAdjustmentScore(row.adjustmentScore) }}</button>
+            <template v-else>{{ formatAdjustmentScore(row.adjustmentScore) }}</template>
+          </td>
+          <td class="number">
+            <button class="text-button metric-link" type="button"
+              :aria-label="`${row.displayName} 最终得分 ${row.finalScore.toFixed(1)}`"
+              @click="$emit('score', row)"><strong>{{ row.finalScore.toFixed(1) }}</strong></button>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -50,4 +63,5 @@ const counts = {
 .task-performance-table { min-width: 900px; }
 .table-name { width: 190px; max-width: 210px; }
 .number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.metric-link { min-height: 28px; }
 </style>

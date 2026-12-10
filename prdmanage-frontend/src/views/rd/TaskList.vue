@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
+import { isPerformanceTaskMetric } from '../../api/performance'
 import { allPages, projectApi, type Project, type TaskPackage } from '../../api/rd'
 import { useListDrillBack, useListReturn } from '../../composables/useListReturn'
 import { useSessionStore } from '../../stores/session'
@@ -26,6 +27,7 @@ const router = useRouter()
 const returningToList = useListReturn()
 const drillBack = useListDrillBack()
 const view = computed<View>(() => views.find(item => item.id === route.query.view)?.id ?? 'tasks')
+const assessment = computed(() => assessmentFrom(route.query))
 const mode = computed<GanttMode>(() => route.query.ganttMode === 'PACKAGE' ? 'PACKAGE' : 'PROJECT')
 const projectId = computed(() => idFrom(route.query.projectId))
 const packageId = computed(() => idFrom(route.query.packageId))
@@ -38,6 +40,18 @@ const projectDrawerOpen = ref(false)
 const drawerProjectId = ref<EntityId | null>(null)
 const refreshKey = ref(0)
 let loadingProjects = false
+
+function assessmentFrom(query: LocationQuery) {
+  if (!Object.hasOwn(query, 'assessmentMonth') && !Object.hasOwn(query, 'assessmentMetric')) return undefined
+  const { assessmentMonth, assessmentMetric, ownerId } = query
+  if (typeof assessmentMonth !== 'string' || !/^[1-9]\d{3}-(?:0[1-9]|1[0-2])$/.test(assessmentMonth)
+    || !isPerformanceTaskMetric(assessmentMetric) || !idFrom(ownerId)) return null
+  return { month: assessmentMonth, metric: assessmentMetric }
+}
+
+function resetInvalidAssessment() {
+  void router.replace({ name: 'tasks', query: { mine: 'false', from: drillBack.value || undefined } })
+}
 
 function showView(next: View) {
   if (next === view.value) return
@@ -105,7 +119,12 @@ watch(view, loadProjects, { immediate: true })
     <button v-for="option in views" :key="option.id" class="button" :class="{ active: view === option.id }"
       type="button" :aria-pressed="view === option.id" @click="showView(option.id)">{{ option.label }}</button>
   </nav>
-  <TaskTable v-if="view === 'tasks'" :projects="projects" :returning="returningToList" :refresh-key="refreshKey"
+  <div v-if="view === 'tasks' && assessment === null" class="load-feedback surface">
+    <p role="alert">考核筛选无效，请重置后查询研发任务。</p>
+    <button type="button" class="button" @click="resetInvalidAssessment">重置</button>
+  </div>
+  <TaskTable v-else-if="view === 'tasks'" :projects="projects" :returning="returningToList" :refresh-key="refreshKey"
+    :assessment="assessment ?? undefined" :source="drillBack"
     @select="showTask($event.id)" @select-task="showTask" @select-package="selectPackage" @select-project="openProjectDrawer" />
   <TaskPackageTable v-else-if="view === 'packages'" :projects="projects" :refresh-key="refreshKey"
     @select="showPackage" @select-project="openProjectDrawer" />

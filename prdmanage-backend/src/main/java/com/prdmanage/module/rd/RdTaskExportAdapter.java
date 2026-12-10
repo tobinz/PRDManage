@@ -1,15 +1,14 @@
 package com.prdmanage.module.rd;
 
 import static com.prdmanage.module.access.TargetType.RD_TASK;
-import static com.prdmanage.module.access.TargetType.RD_PROJECT;
 
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.module.access.ObjectAccessService;
-import com.prdmanage.module.access.ObjectKey;
 import com.prdmanage.module.export.ExportAdapter;
 import com.prdmanage.module.export.ExportRequest;
 import com.prdmanage.module.export.ExportResource;
+import com.prdmanage.module.performance.PerformanceTaskSelection;
 import com.prdmanage.module.rd.RdTypes.OwnerRef;
 import com.prdmanage.module.rd.RdTypes.Task;
 import com.prdmanage.module.rd.RdTypes.TaskStatus;
@@ -24,13 +23,16 @@ class RdTaskExportAdapter implements ExportAdapter {
     private final RdTaskMapper tasks;
     private final ObjectAccessService access;
     private final BusinessClock clock;
+    private final PerformanceTaskSelection assessments;
     private final int superOverdueDays;
 
     RdTaskExportAdapter(RdTaskMapper tasks, ObjectAccessService access, BusinessClock clock,
+                        PerformanceTaskSelection assessments,
                         @Value("${prdmanage.cockpit.issue-super-overdue-days}") int superOverdueDays) {
         this.tasks = tasks;
         this.access = access;
         this.clock = clock;
+        this.assessments = assessments;
         this.superOverdueDays = superOverdueDays;
     }
 
@@ -43,10 +45,7 @@ class RdTaskExportAdapter implements ExportAdapter {
     public ExportRows fetch(CurrentUser actor, ExportRequest request, long offset, int limit) {
         var businessDate = clock.businessDate();
         var filter = RdTaskFilter.fromExport(request.filters());
-        if (filter.projectId() != null) {
-            access.requireReadable(actor, new ObjectKey(RD_PROJECT, filter.projectId()));
-        }
-        var query = filter.query(actor, access, businessDate, superOverdueDays);
+        var query = filter.listQuery(actor, access, businessDate, superOverdueDays, assessments);
         String sort = RdTaskFilter.order(RdQueries.exportSort(request.sort()), false);
         var result = tasks.enrich(tasks.list(query, sort, offset, limit, businessDate),
                 access.scope(actor, RD_TASK, "predecessor"));

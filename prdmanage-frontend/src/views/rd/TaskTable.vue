@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { isPerformanceTaskMetric, performanceTaskMetrics, type PerformanceTaskMetric } from '../../api/performance'
 import { taskApi, type ActiveTaskSummary, type Project, type Task, type TaskQuery } from '../../api/rd'
 import type { EntityId } from '../../utils/decimalString'
-import { useListState } from '../../composables/useListState'
+import { PAGE_SIZES, useListState } from '../../composables/useListState'
 import { useBusinessList } from '../../composables/useBusinessList'
+import { usePageReady } from '../../composables/usePageReturn'
 import { useFormFeedback } from '../../composables/useFormFeedback'
 import { useNotice } from '../../composables/useNotice'
 import ListFilters from '../../components/common/ListFilters.vue'
@@ -25,14 +27,16 @@ import { COMPLETED_TASK_STATUSES, UNCOMPLETED_TASK_STATUSES, idFrom, parseTaskSt
   taskStatuses, taskStatusFilterChoices } from './presentation'
 import { useSessionStore } from '../../stores/session'
 
-const props = defineProps<{ projects: Project[]; returning: boolean; refreshKey: number }>()
+const props = defineProps<{ projects: Project[]; returning: boolean; refreshKey: number; source: string;
+  assessment?: { month: string; metric: PerformanceTaskMetric } }>()
 const emit = defineEmits<{ select: [Task]; selectProject: [EntityId]; selectTask: [EntityId]; selectPackage: [EntityId, EntityId] }>()
 const session = useSessionStore()
 const route = useRoute()
+const router = useRouter()
 const { notify } = useNotice()
-const params = ['mine', 'ownerId', 'ownerName', 'projectId', 'status', 'plannedEndBefore', 'packageId',
+const params = ['q', 'mine', 'ownerId', 'ownerName', 'projectId', 'status', 'plannedEndBefore', 'packageId',
   'overdue', 'superOverdue', 'completedFrom', 'completedTo', 'unassignedOwner', 'visibleProjectOnly', 'activeProjectOnly',
-  'abnormalOnly', 'from']
+  'abnormalOnly', 'assessmentMonth', 'assessmentMetric', 'taskStat', 'sort', 'pageSize', 'from']
 const queryText = (name: string) => typeof route.query[name] === 'string' ? route.query[name] as string : ''
 const external = params.map(name => name === 'status' ? parseTaskStatuses(route.query.status) : queryText(name))
 const hasExternalFilters = external.some(Boolean)
@@ -44,9 +48,23 @@ const defaultFilters = {
   q: '', mine: 'false', projectId: '', packageId: '', ownerId: '', status: '',
   plannedEndBefore: '', overdue: '', superOverdue: '', completedFrom: '', completedTo: '',
   unassignedOwner: '', visibleProjectOnly: '', activeProjectOnly: '', abnormalOnly: '',
+  assessmentMonth: '', assessmentMetric: '', taskStat: '',
 }
+type TaskStat = keyof ActiveTaskSummary
+const presets = {
+  activeProjectCount: {},
+  activeTaskCount: {},
+  completedTaskCount: { status: COMPLETED_TASK_STATUSES },
+  uncompletedTaskCount: { status: UNCOMPLETED_TASK_STATUSES },
+  overdueTaskCount: { status: UNCOMPLETED_TASK_STATUSES, overdue: 'true' },
+} satisfies Record<TaskStat, Partial<typeof defaultFilters>>
+function isTaskStat(value: string): value is TaskStat {
+  return Object.hasOwn(presets, value)
+}
+const routeStat = queryText('taskStat')
 const { state, query, changeSize, changeSort } = useListState(cacheKey, {
   ...defaultFilters,
+  q: queryText('q').trim(),
   mine: route.query.mine === 'true' ? 'true' : 'false',
   projectId: idFrom(route.query.projectId) ?? '', packageId: idFrom(route.query.packageId) ?? '',
   ownerId,
@@ -59,7 +77,16 @@ const { state, query, changeSize, changeSort } = useListState(cacheKey, {
   visibleProjectOnly: queryText('visibleProjectOnly') === 'true' ? 'true' : '',
   activeProjectOnly: queryText('activeProjectOnly') === 'true' ? 'true' : '',
   abnormalOnly: queryText('abnormalOnly') === 'true' ? 'true' : '',
+  assessmentMonth: props.assessment?.month ?? '',
+  assessmentMetric: props.assessment?.metric ?? '',
+  taskStat: isTaskStat(routeStat) ? routeStat : '',
 }, { reset: hasExternalFilters && !props.returning })
+if (!props.returning) {
+  const routeSort = queryText('sort')
+  if (routeSort && Object.hasOwn(taskListSorts, routeSort)) state.sort = routeSort
+  const routeSize = PAGE_SIZES.find(size => String(size) === queryText('pageSize'))
+  if (routeSize || props.assessment) state.pageSize = routeSize ?? PAGE_SIZES[0]
+}
 const filters = computed<TaskQuery>(() => ({
   q: state.filters.q.trim() || undefined, mine: state.filters.mine === 'true',
   projectId: state.filters.projectId || undefined, packageId: state.filters.packageId || undefined,
@@ -70,7 +97,13 @@ const filters = computed<TaskQuery>(() => ({
   unassignedOwner: state.filters.unassignedOwner === 'true',
   visibleProjectOnly: state.filters.visibleProjectOnly === 'true', activeProjectOnly: state.filters.activeProjectOnly === 'true',
   abnormalOnly: state.filters.abnormalOnly === 'true',
+  assessmentMonth: state.filters.assessmentMonth || undefined,
+  assessmentMetric: isPerformanceTaskMetric(state.filters.assessmentMetric) ? state.filters.assessmentMetric : undefined,
 }))
+const assessmentLabel = computed(() => {
+  const metric = filters.value.assessmentMetric
+  return metric ? performanceTaskMetrics[metric].label : ''
+})
 const statusChoices = computed<Record<string, string>>(() => {
   const status = state.draft.status
   if (!status || Object.hasOwn(taskStatusFilterChoices, status)) return taskStatusFilterChoices
@@ -78,20 +111,12 @@ const statusChoices = computed<Record<string, string>>(() => {
   return { ...taskStatusFilterChoices, [status]: label }
 })
 const { rows, total, loading, failure, load } = useBusinessList(state, filters, taskApi.list)
+usePageReady(loading)
 const statsKey = ref(0)
-type TaskStat = keyof ActiveTaskSummary
-const bannerChoice = ref<TaskStat>()
-const presets = {
-  activeProjectCount: {},
-  activeTaskCount: {},
-  completedTaskCount: { status: COMPLETED_TASK_STATUSES },
-  uncompletedTaskCount: { status: UNCOMPLETED_TASK_STATUSES },
-  overdueTaskCount: { status: UNCOMPLETED_TASK_STATUSES, overdue: 'true' },
-} satisfies Record<TaskStat, Partial<typeof defaultFilters>>
 const activeStat = computed(() => {
-  const ordered = [bannerChoice.value, ...Object.keys(presets) as TaskStat[]]
-  return ordered.find(key => key && Object.entries(bannerFilters(key))
-    .every(([name, value]) => state.filters[name as keyof typeof defaultFilters] === value))
+  const ordered = [state.filters.taskStat, ...Object.keys(presets)]
+  return ordered.find((key): key is TaskStat => isTaskStat(key) && Object.entries(bannerFilters(key))
+    .every(([name, value]) => name === 'taskStat' || state.filters[name as keyof typeof defaultFilters] === value))
 })
 const exportOpen = ref(false)
 const historicalDateOpen = ref(false)
@@ -112,23 +137,47 @@ watch([rows, filters, () => state.pageNum, () => state.pageSize, () => state.sor
 watch(() => props.refreshKey, refresh)
 
 function bannerFilters(stat: TaskStat) {
-  return { ...defaultFilters, ...presets[stat], activeProjectOnly: 'true' }
+  return { ...defaultFilters, ...presets[stat], activeProjectOnly: 'true', taskStat: stat }
 }
 
 function applyBannerFilter(stat: TaskStat) {
-  bannerChoice.value = stat
   state.draft = bannerFilters(stat)
-  query()
+  applyFilters()
 }
 
 function reset() {
   state.draft = { ...defaultFilters }
-  query()
+  applyFilters()
+}
+
+function applyFilters() {
+  if (!state.filters.assessmentMonth || state.draft.assessmentMonth) {
+    query()
+    return
+  }
+  const entries = Object.entries({ ...state.draft, q: state.draft.q.trim() }).filter(([, value]) => value)
+  void router.replace({ name: 'tasks', query: {
+    ...Object.fromEntries(entries), from: props.source || undefined, sort: state.sort || undefined,
+    pageSize: String(state.pageSize),
+  } })
+}
+
+function clearDraftAssessment() {
+  state.draft.assessmentMonth = ''
+  state.draft.assessmentMetric = ''
 }
 
 function setOwner(owner: EntityId | null) {
-  state.draft.ownerId = owner ?? ''
+  const nextOwner = owner ?? ''
+  if (state.draft.ownerId !== nextOwner) clearDraftAssessment()
+  state.draft.ownerId = nextOwner
   if (owner) state.draft.unassignedOwner = ''
+}
+
+function setUnassignedOwner() {
+  if (!state.draft.unassignedOwner) return
+  state.draft.ownerId = ''
+  clearDraftAssessment()
 }
 
 function showPerson(id: EntityId) {
@@ -189,7 +238,10 @@ function refresh() {
     <RouterLink v-if="session.can('RD_TASK', 'CREATE')" class="button primary" :to="{ path: '/tasks/new', query: { projectId: filters.projectId, from: route.fullPath } }">新建任务</RouterLink>
   </div>
   <TaskStatsBanner :refresh-key="statsKey" :active="activeStat" @apply="applyBannerFilter" />
-  <ListFilters @query="query" @reset="reset">
+  <p v-if="filters.assessmentMonth" class="form-context assessment-context">
+    考核月份 {{ filters.assessmentMonth }} · 责任人 {{ ownerName || filters.ownerId }} · {{ assessmentLabel }}
+  </p>
+  <ListFilters @query="applyFilters" @reset="reset">
     <label class="filter-field">任务名称或编号<input v-model="state.draft.q" placeholder="输入名称或编号" /></label>
     <label class="filter-field">范围<BusinessSelect v-model="state.draft.mine" :choices="{ false: '全部研发任务', true: '仅我参与的任务' }" /></label>
     <div class="filter-field"><label for="task-project">研发项目</label>
@@ -205,7 +257,7 @@ function refresh() {
     <label class="form-check"><input v-model="state.draft.overdue" type="checkbox" true-value="true" false-value="" />仅逾期</label>
     <label class="form-check"><input v-model="state.draft.superOverdue" type="checkbox" true-value="true" false-value="" />仅超级逾期</label>
     <label class="form-check"><input v-model="state.draft.unassignedOwner" type="checkbox" true-value="true" false-value=""
-      @change="state.draft.unassignedOwner && (state.draft.ownerId = '')" />仅无责任人</label>
+      @change="setUnassignedOwner" />仅无责任人</label>
     <label class="form-check"><input v-model="state.draft.visibleProjectOnly" type="checkbox" true-value="true" false-value="" />仅可见项目任务</label>
     <label class="form-check"><input v-model="state.draft.activeProjectOnly" type="checkbox" true-value="true" false-value="" />仅在研项目任务</label>
     <label class="form-check"><input v-model="state.draft.abnormalOnly" type="checkbox" true-value="true" false-value="" />仅异常任务</label>
@@ -277,4 +329,5 @@ function refresh() {
 .task-row-actions { flex-wrap: nowrap; }
 .task-completed-late { color: var(--warning); font-weight: 600; }
 .deletion-text { overflow-wrap: anywhere; }
+.assessment-context { overflow-wrap: anywhere; }
 </style>

@@ -111,7 +111,7 @@ class RdProgressTrackingUnitTest {
         when(row.reviewers()).thenReturn(List.of());
         when(mapper.list(any(), any(), eq(0L), eq(10), eq(DATE))).thenReturn(List.of(row));
         when(mapper.enrich(eq(List.of(row)), any())).thenReturn(List.of(row));
-        var adapter = new RdTaskExportAdapter(mapper, scopes, clock, 7);
+        var adapter = new RdTaskExportAdapter(mapper, scopes, clock, null, 7);
         var request = new ExportRequest(json.createObjectNode(), null, ExportRequest.Scope.CURRENT_PAGE,
                 ExportRequest.Format.XLSX, 1, 10);
         var result = adapter.fetch(ACTOR, request, 0, 10);

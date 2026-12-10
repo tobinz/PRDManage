@@ -77,6 +77,19 @@ class PerformanceController {
         return Result.ok(service.scoreDetail(actor, userId, month));
     }
 
+    @GetMapping("/users/{userId}/task-score-detail")
+    Result<TaskScoreDetail> taskScoreDetail(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long userId,
+                                            @RequestParam(required = false) String month) {
+        return Result.ok(service.taskScoreDetail(actor, userId, month));
+    }
+
+    @GetMapping("/users/{userId}/adjustments")
+    Result<MonthlyAdjustments> monthlyAdjustments(@AuthenticationPrincipal CurrentUser actor,
+                                                 @PathVariable @Positive long userId,
+                                                 @RequestParam String month, @RequestParam String dimension) {
+        return Result.ok(service.monthlyAdjustments(actor, userId, month, AdjustmentDimension.parse(dimension)));
+    }
+
     @GetMapping("/users/{userId}/issues")
     Result<PageResult<Issue>> issues(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long userId,
                                     @RequestParam(required = false) String month, @RequestParam String metric,

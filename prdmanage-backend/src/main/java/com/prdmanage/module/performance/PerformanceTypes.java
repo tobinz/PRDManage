@@ -136,10 +136,46 @@ final class PerformanceTypes {
         }
     }
 
+    enum AdjustmentDimension {
+        ISSUE("a.module_type IN ('ISSUE','PRESALES_SUPPORT','OTHER')"),
+        TASK("a.module_type='RD_PROJECT'");
+
+        final String predicate;
+
+        AdjustmentDimension(String predicate) {
+            this.predicate = predicate;
+        }
+
+        static AdjustmentDimension parse(String value) {
+            try {
+                return valueOf(value);
+            } catch (IllegalArgumentException failure) {
+                throw SystemChecks.field("dimension", "请选择需求与BUG或研发任务维度");
+            }
+        }
+    }
+
+    record MonthlyAdjustments(String month, AdjustmentDimension dimension, long userId, String displayName,
+                              BigDecimal adjustmentScore, int adjustmentCount, boolean adjustmentsVisible,
+                              boolean adjustmentScopeAllowed, List<ScoreAdjustment> items) {
+    }
+
     record ScoreDetail(String month, LocalDate statEndDate, long userId, String displayName,
                        @JsonUnwrapped PerformanceScorer.Score calculation, List<Penalty> penalties,
                        BigDecimal adjustmentScore, BigDecimal finalScore, BigDecimal maxFinalScore,
                        int adjustmentCount, boolean adjustmentsVisible, boolean adjustmentScopeAllowed,
                        List<ScoreAdjustment> adjustments) {
+    }
+
+    record TaskPenalty(long id, String taskNo, String name, String status, boolean archived, boolean completed,
+                       LocalDate plannedEndDate, LocalDate actualEndDate, int overdueDays, BigDecimal deduction,
+                       String deductionNote) {
+    }
+
+    record TaskScoreDetail(String month, LocalDate statEndDate, long userId, String displayName,
+                           @JsonUnwrapped PerformanceScorer.TaskScore calculation, boolean tasksVisible,
+                           List<TaskPenalty> penalties, BigDecimal adjustmentScore, BigDecimal finalScore,
+                           BigDecimal maxFinalScore, int adjustmentCount, boolean adjustmentsVisible,
+                           boolean adjustmentScopeAllowed, List<ScoreAdjustment> adjustments) {
     }
 }

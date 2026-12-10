@@ -80,10 +80,16 @@ class PerformanceIntegrationTest {
     private static final long CANCELLED_TASK = 9_200_166;
     private static final long SHANGHAI_MIDNIGHT_TASK = 9_200_167;
     private static final long MAY_TASK = 9_200_168;
+    private static final long ARCHIVED_PROJECT = 9_200_171;
+    private static final long ARCHIVED_TASK = 9_200_172;
+    private static final long SECOND_PROJECT_ADJUSTMENT = 9_200_173;
+    private static final long FLOOR_TASK = 9_200_174;
     private static final String ADJUSTMENT_NOTE = "绩效验收调整说明";
     private static final List<String> METRIC_FIELDS = List.of("appliedCount", "carriedOverCount", "totalCount",
             "completedCount", "overdueCompletedCount", "incompleteCount", "overdueIncompleteCount");
     private static final List<String> TASK_METRIC_FIELDS = METRIC_FIELDS.subList(2, METRIC_FIELDS.size());
+    private static final List<String> TASK_METRICS = List.of("TOTAL", "COMPLETED", "OVERDUE_COMPLETED",
+            "INCOMPLETE", "OVERDUE_INCOMPLETE");
     private static final List<String> EXPORT_HEADERS = List.of("人员", "登录账号", "所属部门", "当月申请数量",
             "延续数量", "总任务数量", "当月完成数量", "逾期完成数量", "当月未完成数量", "逾期未完成数量",
             "考核得分", "绩效调整", "最终得分");
@@ -366,6 +372,107 @@ class PerformanceIntegrationTest {
     }
 
     @Test
+    void reconcilesFiveTaskSelectionsWithMonthlyRowsAndExports() throws Exception {
+        var december = taskRow("2025-12", "performance-engineer", "", adminToken);
+        var expected = List.of(List.of(SHANGHAI_MIDNIGHT_TASK, MISSING_PLANNED_TASK, STALE_TASK, CROSS_TASK),
+                List.of(MISSING_PLANNED_TASK, CROSS_TASK), List.of(CROSS_TASK),
+                List.of(SHANGHAI_MIDNIGHT_TASK, STALE_TASK), List.of(STALE_TASK));
+        for (int i = 0; i < TASK_METRICS.size(); i++) {
+            var metric = TASK_METRICS.get(i);
+            var tasks = assessmentTasks(ENGINEER, "2025-12", metric, adminToken);
+            assertThat(tasks.path("total").asInt()).as(metric).isEqualTo(december.path(TASK_METRIC_FIELDS.get(i)).asInt());
+            assertThat(ids(tasks.path("items"))).as(metric).isEqualTo(expected.get(i));
+            var csv = taskExport("FILTERED_ALL", taskFilters(ENGINEER, "2025-12", metric), adminToken, 200);
+            assertThat(csvRows(csv.body()).stream().skip(1).map(row -> row.get(1)).toList())
+                    .as(metric).isEqualTo(expected.get(i).stream().map(id -> "PERF-IT-TASK-" + id).toList());
+        }
+        var previous = assessmentTasks(ENGINEER, "2025-11", "OVERDUE_INCOMPLETE", adminToken).path("items");
+        assertThat(ids(previous)).containsExactly(CROSS_TASK);
+        assertThat(previous.get(0).path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(ids(assessmentTasks(ENGINEER, "2025-12", "TOTAL", viewerToken).path("items")))
+                .containsExactly(CROSS_TASK);
+        assertThat(ids(assessmentTasks(INHERITED, "2025-12", "TOTAL", adminToken).path("items")))
+                .containsExactly(CROSS_TASK);
+        assertThat(assessmentTasks(ENGINEER, "2026-12", "TOTAL", adminToken).path("total").asInt()).isZero();
+        var firstPage = taskExport("CURRENT_PAGE", taskFilters(ENGINEER, "2025-12", "TOTAL"), adminToken, 200);
+        assertThat(csvRows(firstPage.body()).stream().skip(1).map(row -> row.get(1)).toList())
+                .isEqualTo(expected.getFirst().stream().map(id -> "PERF-IT-TASK-" + id).toList());
+        var direct = send("/api/tasks/exports", adminToken, Map.of("format", "CSV", "scope", "CURRENT_PAGE",
+                "pageNum", 1, "pageSize", 10, "filters", taskFilters(ENGINEER, "2025-12", "TOTAL")), 200);
+        assertThat(csvRows(direct.body())).isEqualTo(csvRows(firstPage.body()));
+    }
+
+    @Test
+    void validatesAssessmentTaskFiltersAndBothViewActions() throws Exception {
+        var owner = "/api/tasks?ownerId=" + ENGINEER;
+        var december = "&assessmentMonth=2025-12";
+        var total = "&assessmentMetric=TOTAL";
+        get(owner, adminToken, 200);
+        get(owner + december, adminToken, 422);
+        get(owner + total, adminToken, 422);
+        get(owner + december + "&assessmentMetric=%20", adminToken, 422);
+        get(owner + "&assessmentMonth=" + total, adminToken, 422);
+        get(owner + december + total + total, adminToken, 422);
+        get(owner + december + "&assessmentMetric=APPLIED", adminToken, 422);
+        get(owner + "&assessmentMonth=2025-13" + total, adminToken, 422);
+        get("/api/tasks?assessmentMonth=2025-12" + total, adminToken, 422);
+        get("/api/tasks?ownerId=" + INHERITED + december + total, viewerToken, 404);
+        get(owner + december + total, asymmetricToken, 403);
+        taskExport("FILTERED_ALL", Map.of("ownerId", Long.toString(ENGINEER), "assessmentMetric", "TOTAL"),
+                adminToken, 422);
+        taskExport("FILTERED_ALL", taskFilters(ENGINEER, "2025-12", List.of("TOTAL")), adminToken, 422);
+        taskExport("FILTERED_ALL", taskFilters(ENGINEER, "2025-12", null), adminToken, 422);
+        taskExport("FILTERED_ALL", taskFilters(ENGINEER, "2025-12", " "), adminToken, 422);
+        taskExport("FILTERED_ALL", taskFilters(ENGINEER, "", "TOTAL"), adminToken, 422);
+        taskExport("FILTERED_ALL", taskFilters(ENGINEER, "2025-12", "APPLIED"), adminToken, 422);
+        assertTaskExportPermissions(owner + december + total);
+    }
+
+    private void assertTaskExportPermissions(String url) throws Exception {
+        var filters = taskFilters(ENGINEER, "2025-12", "TOTAL");
+        taskExport("FILTERED_ALL", filters, viewerToken, 403);
+        grantAction(ASYMMETRIC_ROLE, "RD_TASK", "EXPORT");
+        grantAction(ACL_ROLE, "RD_TASK", "EXPORT");
+        try {
+            taskExport("FILTERED_ALL", filters, asymmetricToken, 403);
+            taskExport("FILTERED_ALL", taskFilters(INHERITED, "2025-12", "TOTAL"), viewerToken, 404);
+            removeAction(ACL_ROLE, "PERFORMANCE", "VIEW");
+            try {
+                get(url, viewerToken, 403);
+                taskExport("FILTERED_ALL", filters, viewerToken, 403);
+            } finally {
+                grantAction(ACL_ROLE, "PERFORMANCE", "VIEW");
+            }
+        } finally {
+            removeAction(ACL_ROLE, "RD_TASK", "EXPORT");
+            removeAction(ASYMMETRIC_ROLE, "RD_TASK", "EXPORT");
+        }
+    }
+
+    private JsonNode assessmentTasks(long person, String month, String metric, String token) throws Exception {
+        return get("/api/tasks?ownerId=" + person + "&assessmentMonth=" + month + "&assessmentMetric=" + metric,
+                token, 200).path("data");
+    }
+
+    private static List<Long> ids(JsonNode items) {
+        return StreamSupport.stream(items.spliterator(), false).map(item -> item.path("id").asLong()).toList();
+    }
+
+    private static Map<String, Object> taskFilters(long person, Object month, Object metric) {
+        var filters = new LinkedHashMap<String, Object>();
+        filters.put("ownerId", Long.toString(person));
+        filters.put("assessmentMonth", month);
+        filters.put("assessmentMetric", metric);
+        return filters;
+    }
+
+    private HttpResponse<byte[]> taskExport(String scope, Map<String, Object> filters, String token, int expected)
+            throws Exception {
+        return send("/api/exports", token, Map.of("resource", "tasks", "filters", filters,
+                "scope", scope, "format", "CSV", "pageNum", 1, "pageSize", 10), expected);
+    }
+
+    @Test
     void splitsAdjustmentsAndReconcilesAnalysisWithBothMonthlyTables() throws Exception {
         var issue = row("2025-05", adminToken);
         assertScore(issue, "score", "35.0");
@@ -391,6 +498,152 @@ class PerformanceIntegrationTest {
         assertAnalysisPoint("ISSUE", "34.0");
         assertAnalysisPoint("TASK", "32.0");
         assertAnalysisPoint("TOTAL", "66.0");
+    }
+
+    @Test
+    void reconcilesTaskScoreBreakdownAndPermissionMasks() throws Exception {
+        var may = taskScoreDetail(ENGINEER, "2025-05", adminToken);
+        assertScore(may, "baseScore", "30.0");
+        assertScore(may, "overdueDeduction", "1.0");
+        assertScore(may, "score", "29.0");
+        assertScore(may, "adjustmentScore", "3.0");
+        assertScore(may, "finalScore", "32.0");
+        assertScore(may, "maxFinalScore", "60.0");
+        assertThat(may.path("statEndDate").asText()).isEqualTo("2025-05-31");
+        assertThat(may.path("overdueDays").isIntegralNumber()).isTrue();
+        assertThat(may.path("overdueDays").asInt()).isEqualTo(2);
+        assertThat(ids(may.path("adjustments"))).containsExactly(9_200_145L);
+        assertThat(may.has("noOverdueBonus")).isFalse();
+        assertThat(may.has("applicationBonus")).isFalse();
+        assertTaskDeduction("2025-11", 1, "0.5", false);
+        assertTaskDeduction("2025-12", 2, "1.0", true);
+        assertScore(taskScoreDetail(INHERITED, "2026-05", adminToken), "finalScore", "60.0");
+        var future = taskScoreDetail(ENGINEER, "2026-12", adminToken);
+        assertScore(future, "score", "30.0");
+        assertThat(future.path("penalties")).isEmpty();
+        var restricted = taskScoreDetail(ENGINEER, "2025-05", asymmetricToken);
+        assertThat(restricted.path("tasksVisible").asBoolean()).isFalse();
+        assertThat(restricted.path("penalties")).isEmpty();
+        assertThat(restricted.path("adjustmentsVisible").asBoolean()).isFalse();
+        assertThat(restricted.path("adjustmentScopeAllowed").asBoolean()).isFalse();
+        assertThat(restricted.path("adjustmentCount").asInt()).isOne();
+        assertThat(restricted.path("adjustments")).isEmpty();
+        assertScore(restricted, "finalScore", "33.0");
+        get(API + "/users/" + INHERITED + "/task-score-detail?month=2025-05", viewerToken, 404);
+    }
+
+    private void assertTaskDeduction(String month, int days, String deduction, boolean completed) throws Exception {
+        var result = taskScoreDetail(ENGINEER, month, adminToken);
+        assertThat(result.path("tasksVisible").asBoolean()).isTrue();
+        var row = byId(result.path("penalties"), CROSS_TASK);
+        assertThat(row.path("status").asText()).isEqualTo("COMPLETED");
+        assertThat(row.path("completed").asBoolean()).isEqualTo(completed);
+        assertThat(row.path("plannedEndDate").asText()).isEqualTo("2025-11-29");
+        assertThat(row.path("actualEndDate").asText()).isEqualTo("2025-12-02");
+        assertThat(row.path("overdueDays").asInt()).isEqualTo(days);
+        assertThat(row.path("deductionNote").asText()).contains("共 " + days + " 天", deduction);
+        if (completed) assertThat(row.path("deductionNote").asText()).contains("2025-12-01", "2025-12-02");
+        assertScore(row, "deduction", deduction);
+    }
+
+    @Test
+    void retainsTaskDeductionsAfterScoreReachesZero() throws Exception {
+        task(FLOOR_TASK, "IN_PROGRESS", "2025-12-01", null, "2025-12-01 00:00:00", ENGINEER);
+        try {
+            var result = taskScoreDetail(ENGINEER, "2026-01", adminToken);
+            assertThat(result.path("overdueDays").asInt()).isEqualTo(62);
+            assertScore(result, "overdueDeduction", "31.0");
+            assertScore(result, "score", "0.0");
+            assertScore(result, "finalScore", "0.0");
+            assertThat(ids(result.path("penalties"))).containsExactlyInAnyOrder(FLOOR_TASK, STALE_TASK);
+        } finally {
+            jdbc.update("DELETE FROM t_rd_task_participant WHERE task_id=?", FLOOR_TASK);
+            jdbc.update("DELETE FROM t_rd_task WHERE id=?", FLOOR_TASK);
+        }
+    }
+
+    @Test
+    void independentlyReadsMonthlyAdjustmentsAndArchivedAssessmentTasks() throws Exception {
+        addArchivedProjectFixtures();
+        try {
+            var mayTask = taskRow("2025-05", "performance-engineer", "", adminToken);
+            assertTaskCounts(mayTask, 2, 2, 2, 0, 0);
+            var assessed = assessmentTasks(ENGINEER, "2025-05", "TOTAL", adminToken);
+            assertThat(ids(assessed.path("items"))).contains(ARCHIVED_TASK, MAY_TASK);
+            assertThat(byId(assessed.path("items"), ARCHIVED_TASK).path("archived").asBoolean()).isTrue();
+            var ordinary = get("/api/tasks?ownerId=" + ENGINEER, adminToken, 200).path("data").path("items");
+            assertThat(ids(ordinary)).doesNotContain(ARCHIVED_TASK);
+            var csv = taskExport("FILTERED_ALL", taskFilters(ENGINEER, "2025-05", "TOTAL"), adminToken, 200);
+            assertThat(csvRows(csv.body()).stream().skip(1).map(row -> row.get(1)))
+                    .containsExactly("PERF-IT-ARCHIVED-TASK", "PERF-IT-TASK-" + MAY_TASK);
+            var taskScore = taskScoreDetail(ENGINEER, "2025-05", adminToken);
+            assertThat(byId(taskScore.path("penalties"), ARCHIVED_TASK).path("archived").asBoolean()).isTrue();
+            assertMonthlyAdjustmentRows(mayTask, taskScore);
+        } finally {
+            jdbc.update("DELETE FROM t_performance_adjustment WHERE id=?", SECOND_PROJECT_ADJUSTMENT);
+            jdbc.update("DELETE FROM t_rd_task_participant WHERE task_id=?", ARCHIVED_TASK);
+            jdbc.update("DELETE FROM t_rd_task WHERE id=?", ARCHIVED_TASK);
+            jdbc.update("DELETE FROM t_rd_project WHERE id=?", ARCHIVED_PROJECT);
+        }
+    }
+
+    private void assertMonthlyAdjustmentRows(JsonNode monthlyTask, JsonNode taskScore) throws Exception {
+        var task = monthlyAdjustments("TASK", adminToken, 200).path("data");
+        var issue = monthlyAdjustments("ISSUE", adminToken, 200).path("data");
+        assertThat(task.path("adjustmentScore")).isEqualTo(monthlyTask.path("adjustmentScore"));
+        assertThat(task.path("items")).isEqualTo(taskScore.path("adjustments"));
+        assertThat(task.path("adjustmentCount").asInt()).isEqualTo(2);
+        assertThat(ids(task.path("items"))).containsExactly(SECOND_PROJECT_ADJUSTMENT, 9_200_145L);
+        assertThat(task.path("items").get(0).path("businessNo").asText()).isEqualTo("PERF-IT-ARCHIVED");
+        assertScore(issue, "adjustmentScore", "-1.0");
+        assertThat(ids(issue.path("items"))).containsExactly(9_200_144L);
+        var hidden = monthlyAdjustments("TASK", asymmetricToken, 200).path("data");
+        assertThat(hidden.path("adjustmentCount").asInt()).isEqualTo(2);
+        assertThat(hidden.path("adjustmentsVisible").asBoolean()).isFalse();
+        assertThat(hidden.path("items")).isEmpty();
+        monthlyAdjustments("TOTAL", adminToken, 422);
+        get(API + "/users/" + INHERITED + "/adjustments?month=2025-05&dimension=TASK", viewerToken, 404);
+        grant(ACL_ROLE, "PERFORMANCE_ADJUSTMENT", "ALL");
+        try {
+            var masked = monthlyAdjustments("TASK", viewerToken, 200).path("data").path("items");
+            assertThat(masked).hasSize(2);
+            for (JsonNode item : masked) {
+                assertThat(item.path("businessReadable").asBoolean()).isFalse();
+                assertThat(item.path("businessName").isNull()).isTrue();
+            }
+        } finally {
+            removeAction(ACL_ROLE, "PERFORMANCE_ADJUSTMENT", "VIEW");
+            jdbc.update("DELETE FROM t_role_data_scope WHERE role_id=? AND module_code='PERFORMANCE_ADJUSTMENT'", ACL_ROLE);
+        }
+    }
+
+    private void addArchivedProjectFixtures() {
+        jdbc.update("""
+                INSERT INTO t_rd_project(id,project_no,name,manager_id,project_type,development_type,project_size,status,
+                    archived_at,create_time,update_time)
+                VALUES (?,'PERF-IT-ARCHIVED','绩效验收归档项目',?,'SOFTWARE','ITERATION','SMALL','IN_PROGRESS',
+                    '2025-06-01 00:00:00','2025-04-01 00:00:00',UTC_TIMESTAMP(3))
+                """, ARCHIVED_PROJECT, ENGINEER);
+        jdbc.update("""
+                INSERT INTO t_rd_task(id,project_id,task_no,name,status,planned_end_date,actual_end_date,create_time,update_time)
+                VALUES (?,?,'PERF-IT-ARCHIVED-TASK','绩效验收归档任务','COMPLETED','2025-05-03','2025-05-04',
+                    '2025-05-01 00:00:00',UTC_TIMESTAMP(3))
+                """, ARCHIVED_TASK, ARCHIVED_PROJECT);
+        jdbc.update("INSERT INTO t_rd_task_participant(task_id,role,user_id,create_time) VALUES (?,'OWNER',?,UTC_TIMESTAMP(3))",
+                ARCHIVED_TASK, ENGINEER);
+        jdbc.update("""
+                INSERT INTO t_performance_adjustment(id,user_id,assessment_month,module_type,business_id,adjustment_score,
+                    description,adjusted_by,adjusted_on,create_time,update_time)
+                VALUES (?,?,'202505','RD_PROJECT',?,-2.0,'第二笔项目调整',?,'2025-05-16',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """, SECOND_PROJECT_ADJUSTMENT, ENGINEER, ARCHIVED_PROJECT, ADMIN);
+    }
+
+    private JsonNode taskScoreDetail(long person, String month, String token) throws Exception {
+        return get(API + "/users/" + person + "/task-score-detail?month=" + month, token, 200).path("data");
+    }
+
+    private JsonNode monthlyAdjustments(String dimension, String token, int status) throws Exception {
+        return get(API + "/users/" + ENGINEER + "/adjustments?month=2025-05&dimension=" + dimension, token, status);
     }
 
     private void assertAnalysisPoint(String dimension, String expected) throws Exception {
@@ -605,7 +858,9 @@ class PerformanceIntegrationTest {
         if (body != null) request.header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
         var response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
-        assertThat(response.statusCode()).as(path).isEqualTo(expected);
+        assertThat(response.statusCode()).as(path).withFailMessage(() -> "%s 返回 %s，预期 %s，响应 %s"
+                .formatted(path, response.statusCode(), expected, new String(response.body(), StandardCharsets.UTF_8)))
+                .isEqualTo(expected);
         return response;
     }
 
@@ -647,14 +902,25 @@ class PerformanceIntegrationTest {
     }
 
     private void grant(long role, String module, String scope) {
-        jdbc.update("""
-                INSERT INTO t_role_permission(role_id,module_code,permission_kind,permission_code,create_time)
-                VALUES (?,?,'ACTION','VIEW',UTC_TIMESTAMP(3))
-                """, role, module);
+        grantAction(role, module, "VIEW");
         jdbc.update("""
                 INSERT INTO t_role_data_scope(role_id,module_code,scope_code,create_time,update_time)
                 VALUES (?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
                 """, role, module, scope);
+    }
+
+    private void grantAction(long role, String module, String action) {
+        jdbc.update("""
+                INSERT INTO t_role_permission(role_id,module_code,permission_kind,permission_code,create_time)
+                VALUES (?,?,'ACTION',?,UTC_TIMESTAMP(3))
+                """, role, module, action);
+    }
+
+    private void removeAction(long role, String module, String action) {
+        jdbc.update("""
+                DELETE FROM t_role_permission
+                WHERE role_id=? AND module_code=? AND permission_kind='ACTION' AND permission_code=?
+                """, role, module, action);
     }
 
     private void createAdjustments() {
@@ -738,6 +1004,14 @@ class PerformanceIntegrationTest {
         task(CANCELLED_TASK, "CANCELLED", "2025-11-01", "2025-11-25", "2025-11-01 00:00:00", ENGINEER);
         task(SHANGHAI_MIDNIGHT_TASK, "NOT_STARTED", null, null, "2025-11-30 16:00:00", ENGINEER);
         task(MAY_TASK, "COMPLETED", "2025-05-12", "2025-05-14", "2025-05-01 00:00:00", ENGINEER);
+        jdbc.update("""
+                INSERT INTO t_rd_task_participant(task_id,role,user_id,create_time)
+                VALUES (?,'ASSISTANT',?,UTC_TIMESTAMP(3))
+                """, BOUNDARY_TASK, ENGINEER);
+        jdbc.update("""
+                UPDATE t_rd_task SET update_time=TIMESTAMPADD(SECOND,id-9200160,'2026-11-10 00:00:00')
+                WHERE project_id=?
+                """, PROJECT);
         jdbc.update("""
                 INSERT INTO t_operation_log(actor_id,target_type,target_id,action,create_time)
                 VALUES (?,'RD_TASK',?,'COMPLETE','2025-11-29 08:00:00')

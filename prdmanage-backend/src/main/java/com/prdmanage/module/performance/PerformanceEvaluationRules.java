@@ -23,6 +23,7 @@ public final class PerformanceEvaluationRules {
     private static final SqlScope EVERYONE = new SqlScope("1=1", Map.of());
     private static final SqlScope NO_ONE = new SqlScope("1=0", Map.of());
     private static final BigDecimal DAILY_DEDUCTION = new BigDecimal("0.5");
+    static final String TASK_OVERDUE = "overdue_days>0";
 
     private PerformanceEvaluationRules() {
     }
@@ -56,15 +57,28 @@ public final class PerformanceEvaluationRules {
                     ZoneOffset.UTC);
         }
 
+        static YearMonth parseTaskMonth(String value) {
+            String message = "请提供 YYYY-MM 格式的考核月份";
+            if (value == null || !value.matches("[1-9][0-9]{3}-[0-9]{2}")) {
+                throw SystemChecks.field("assessmentMonth", message);
+            }
+            return parseIsoMonth(value, "assessmentMonth", message);
+        }
+
         private static YearMonth parseMonth(String value, String errorField) {
+            String message = "考核月份格式应为 YYYY-MM 或 yyyyMM";
             if (!value.matches("[1-9][0-9]{3}-?[0-9]{2}")) {
-                throw SystemChecks.field(errorField, "考核月份格式应为 YYYY-MM 或 yyyyMM");
+                throw SystemChecks.field(errorField, message);
             }
             String normalized = value.length() == 6 ? value.substring(0, 4) + "-" + value.substring(4) : value;
+            return parseIsoMonth(normalized, errorField, message);
+        }
+
+        private static YearMonth parseIsoMonth(String value, String errorField, String message) {
             try {
-                return YearMonth.parse(normalized);
+                return YearMonth.parse(value);
             } catch (DateTimeParseException failure) {
-                throw SystemChecks.field(errorField, "考核月份格式应为 YYYY-MM 或 yyyyMM");
+                throw SystemChecks.field(errorField, message);
             }
         }
     }
@@ -118,6 +132,17 @@ public final class PerformanceEvaluationRules {
         return ":statEndDate>=:monthStart AND " + taskAlias + ".create_time<:taskCreationLimitUtc";
     }
 
+    static String taskEligible(String taskAlias) {
+        return """
+                (%1$s.status IN ('NOT_STARTED','IN_PROGRESS','ON_HOLD')
+                 OR (%1$s.status='COMPLETED' AND %1$s.actual_end_date IS NOT NULL))
+                """.formatted(taskAlias);
+    }
+
+    static String taskEffectiveActualDate(String taskAlias) {
+        return "CASE WHEN %1$s.status='COMPLETED' THEN %1$s.actual_end_date END".formatted(taskAlias);
+    }
+
     static String taskPool(String effectiveActualDate) {
         return "(" + effectiveActualDate + " IS NULL OR " + effectiveActualDate + ">=:monthStart)";
     }
@@ -132,6 +157,29 @@ public final class PerformanceEvaluationRules {
                     DATEDIFF(LEAST(COALESCE(%1$s,:statEndDate),:statEndDate),
                              GREATEST(%2$s,DATE_SUB(:monthStart,INTERVAL 1 DAY))),0) END
                 """.formatted(effectiveActualDate, plannedDate);
+    }
+
+    public enum TaskMetric {
+        TOTAL("1=1"),
+        COMPLETED("completed"),
+        OVERDUE_COMPLETED("completed AND " + TASK_OVERDUE),
+        INCOMPLETE("NOT completed"),
+        OVERDUE_INCOMPLETE("NOT completed AND " + TASK_OVERDUE);
+
+        final String predicate;
+
+        TaskMetric(String predicate) {
+            this.predicate = predicate;
+        }
+
+        static TaskMetric parse(String value) {
+            if (value != null) {
+                for (var metric : values()) {
+                    if (metric.name().equals(value)) return metric;
+                }
+            }
+            throw SystemChecks.field("assessmentMetric", "请提供有效的研发任务考核指标");
+        }
     }
 
     static BigDecimal deduction(long overdueDays) {

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,6 +20,8 @@ import com.prdmanage.module.access.ObjectAccessService;
 import com.prdmanage.module.access.ObjectScopePolicy.SqlScope;
 import com.prdmanage.module.access.TargetType;
 import com.prdmanage.module.export.ExportRequest;
+import com.prdmanage.module.performance.PerformanceTaskSelection;
+import com.prdmanage.module.performance.PerformanceTaskSelection.Assessment;
 import java.lang.reflect.Proxy;
 import java.sql.ResultSet;
 import java.time.LocalDate;
@@ -47,6 +50,7 @@ class RdTaskFilterExtensionTest {
     private final List<Query> queries = new ArrayList<>();
     private MockMvc mvc;
     private RdTaskExportAdapter export;
+    private PerformanceTaskSelection assessments;
 
     @BeforeEach
     void setUp() {
@@ -65,9 +69,10 @@ class RdTaskFilterExtensionTest {
                 };
             }
         };
+        assessments = mock(PerformanceTaskSelection.class);
         var service = new RdTaskService(mapper, null, null, access, null, null, null, null, clock,
-                new TransactionTemplate(), null, null, null, SUPER_OVERDUE_DAYS);
-        export = new RdTaskExportAdapter(mapper, access, clock, SUPER_OVERDUE_DAYS);
+                new TransactionTemplate(), null, null, null, assessments, SUPER_OVERDUE_DAYS);
+        export = new RdTaskExportAdapter(mapper, access, clock, assessments, SUPER_OVERDUE_DAYS);
         mvc = MockMvcBuilders.standaloneSetup(new RdTaskController(service, mock(RdTaskHistoricalDateService.class)))
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
                 .setControllerAdvice(new ApiExceptionHandler(new ApiErrors(json)))
@@ -218,6 +223,58 @@ class RdTaskFilterExtensionTest {
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.data.fieldErrors.status").exists());
         assertThat(queries).isEmpty();
+    }
+
+    @Test
+    void assessedListCountAndExportUseNamespacedSelectionAndGlobalSorting() throws Exception {
+        long owner = 9_007_199_254_741_993L;
+        var assessment = Assessment.parse("2026-11", "OVERDUE_INCOMPLETE");
+        when(assessments.scope(ACTOR, owner, assessment, TODAY))
+                .thenReturn(new SqlScope("t.id IN (SELECT :owner)", Map.of("owner", owner)));
+        mvc.perform(get("/api/tasks").param("assessmentMonth", "2026-11")
+                        .param("assessmentMetric", "OVERDUE_INCOMPLETE").param("ownerId", Long.toString(owner)))
+                .andExpect(status().isOk());
+        var filters = json.readTree("""
+                {"assessmentMonth":"2026-11","assessmentMetric":"OVERDUE_INCOMPLETE","ownerId":"9007199254741993"}
+                """);
+        export.fetch(ACTOR, new ExportRequest(filters, null, ExportRequest.Scope.FILTERED_ALL,
+                ExportRequest.Format.CSV, null, null), 0, 10);
+        for (var query : List.of(queries.getFirst(), queries.get(2), queries.get(3))) {
+            assertThat(query.sql()).contains("t.id IN (SELECT :assessment_owner)", "owner.user_id=:owner")
+                    .doesNotContain("tree.archived=0");
+            assertThat(query.params().getValue("owner")).isEqualTo(owner);
+            assertThat(query.params().getValue("assessment_owner")).isEqualTo(owner);
+        }
+        assertThat(queries.getFirst().sql()).contains("ORDER BY t.update_time DESC, t.id DESC");
+        assertThat(queries.get(3).sql()).contains("ORDER BY t.update_time DESC, t.id DESC");
+    }
+
+    @Test
+    void malformedAssessmentGetParametersFailBeforeReadingTasks() throws Exception {
+        mvc.perform(get("/api/tasks").param("assessmentMonth", "2026-11").param("ownerId", "701"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.data.fieldErrors.assessmentMetric").exists());
+        mvc.perform(get("/api/tasks").param("assessmentMonth", "2026-11", "2026-12")
+                        .param("assessmentMetric", "TOTAL").param("ownerId", "701"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.data.fieldErrors.assessmentMonth").exists());
+        mvc.perform(get("/api/tasks").param("assessmentMonth", "2026-11")
+                        .param("assessmentMetric", "TOTAL").param("ownerId", "701", "702"))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.data.fieldErrors.ownerId").exists());
+        assertThat(queries).isEmpty();
+    }
+
+    @Test
+    void malformedAssessmentExportsTreatNullArraysAndBlankStringsAsSupplied() throws Exception {
+        for (String body : List.of(
+                "{\"assessmentMonth\":null,\"assessmentMetric\":\"TOTAL\",\"ownerId\":\"701\"}",
+                "{\"assessmentMonth\":[\"2026-11\"],\"assessmentMetric\":\"TOTAL\",\"ownerId\":\"701\"}",
+                "{\"assessmentMonth\":\" \",\"assessmentMetric\":\"TOTAL\",\"ownerId\":\"701\"}")) {
+            var filters = json.readTree(body);
+            assertThatThrownBy(() -> RdTaskFilter.fromExport(filters)).isInstanceOfSatisfying(
+                    ApiException.class, error -> assertThat(error.details().toString()).contains("assessmentMonth"));
+        }
     }
 
     @Test

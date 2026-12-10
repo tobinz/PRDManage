@@ -2,6 +2,7 @@ import { request } from '../utils/http'
 import type { EntityId, EntityVersion } from '../utils/decimalString'
 import type { OwnerRef, Page, UserOption } from './system'
 import type { PrivateFile } from './file'
+import type { PerformanceTaskMetric } from './performance'
 
 export type ProjectType = 'HARDWARE' | 'SOFTWARE'
 export type DevelopmentType = 'PROJECT_BASED' | 'ITERATION' | 'NEW_PRODUCT'
@@ -25,6 +26,8 @@ export interface TaskQuery extends PageQuery {
   projectId?: EntityId
   packageId?: EntityId
   ownerId?: EntityId
+  assessmentMonth?: string
+  assessmentMetric?: PerformanceTaskMetric
   plannedEndBefore?: string
   status?: string
   participantId?: EntityId

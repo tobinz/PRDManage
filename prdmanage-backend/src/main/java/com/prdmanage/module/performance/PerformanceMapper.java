@@ -32,7 +32,6 @@ class PerformanceMapper {
             u.id AS user_id,u.user_no,u.display_name,d.name AS department_name,u.status,u.employment_status
             """;
     private static final String PERSON_ORDER = " ORDER BY u.display_name,u.id";
-    private static final String ISSUE_ADJUSTMENT_TYPES = "a.module_type IN ('ISSUE','PRESALES_SUPPORT','OTHER')";
     private static final String EVALUATION = """
             , work AS (
                 SELECT p.user_id,i.id AS issue_id,i.issue_no,i.title,i.status,i.proposed_on,i.expected_completion_date,
@@ -77,19 +76,27 @@ class PerformanceMapper {
             ORDER BY p.display_name,p.user_id
             """.formatted(Metric.APPLIED.count(), Metric.CARRIED_OVER.count(), Metric.TOTAL.count(),
                     Metric.COMPLETED.count(), Metric.OVERDUE_COMPLETED.count(), Metric.INCOMPLETE.count(),
-                    Metric.OVERDUE_INCOMPLETE.count(), ISSUE_ADJUSTMENT_TYPES);
+                    Metric.OVERDUE_INCOMPLETE.count(), AdjustmentDimension.ISSUE.predicate);
+    private static final String ADJUSTMENT_FILTER = """
+            WHERE a.user_id=:personId AND a.assessment_month=:compactMonth AND %s
+            """;
+    private static final String ADJUSTMENT_TOTALS = """
+            SELECT COALESCE(SUM(a.adjustment_score),0.0) AS adjustment_score,COUNT(*) AS adjustment_count
+            FROM t_performance_adjustment a
+            """ + ADJUSTMENT_FILTER;
     private static final String SCORE_ADJUSTMENTS = """
             SELECT a.id,a.assessment_month,a.module_type,a.business_id,
-                   COALESCE(i.issue_no,s.support_no) AS business_no,
-                   COALESCE(i.title,s.title) AS business_name,FALSE AS business_readable,
+                   COALESCE(i.issue_no,s.support_no,r.project_no) AS business_no,
+                   COALESCE(i.title,s.title,r.name) AS business_name,FALSE AS business_readable,
                    a.adjustment_score,a.description,a.adjusted_by,u.display_name AS adjusted_by_name,a.adjusted_on
             FROM t_performance_adjustment a
             JOIN t_user u ON u.id=a.adjusted_by
             LEFT JOIN t_issue i ON a.module_type='ISSUE' AND i.id=a.business_id
             LEFT JOIN t_presales_support s ON a.module_type='PRESALES_SUPPORT' AND s.id=a.business_id
-            WHERE a.user_id=:personId AND a.assessment_month=:compactMonth AND %s
+            LEFT JOIN t_rd_project r ON a.module_type='RD_PROJECT' AND r.id=a.business_id
+            """ + ADJUSTMENT_FILTER + """
             ORDER BY a.adjusted_on DESC,a.id DESC
-            """.formatted(ISSUE_ADJUSTMENT_TYPES);
+            """;
 
     private final JdbcClient jdbc;
 
@@ -155,9 +162,19 @@ class PerformanceMapper {
                 .param("personId", personId).params(scope.parameters()).query(Boolean.class).single();
     }
 
-    List<ScoreAdjustment> scoreAdjustments(long personId, String compactMonth) {
-        return jdbc.sql(SCORE_ADJUSTMENTS).param("personId", personId).param("compactMonth", compactMonth)
+    AdjustmentTotals adjustmentTotals(long personId, String compactMonth, AdjustmentDimension dimension) {
+        return adjustmentsForPerson(ADJUSTMENT_TOTALS, personId, compactMonth, dimension)
+                .query(AdjustmentTotals.class).single();
+    }
+
+    List<ScoreAdjustment> scoreAdjustments(long personId, String compactMonth, AdjustmentDimension dimension) {
+        return adjustmentsForPerson(SCORE_ADJUSTMENTS, personId, compactMonth, dimension)
                 .query(ScoreAdjustment.class).list();
+    }
+
+    private JdbcClient.StatementSpec adjustmentsForPerson(String sql, long personId, String compactMonth,
+                                                          AdjustmentDimension dimension) {
+        return jdbc.sql(sql.formatted(dimension.predicate)).param("personId", personId).param("compactMonth", compactMonth);
     }
 
     private JdbcClient.StatementSpec forPerson(long personId, AssessmentPeriod period, SqlScope scope, String sql) {
@@ -196,6 +213,9 @@ class PerformanceMapper {
             return new Issue(issueId, issueNo, title, status, proposedOn, expectedCompletionDate, actualCompletionDate,
                     overdueDays, completed);
         }
+    }
+
+    record AdjustmentTotals(BigDecimal adjustmentScore, int adjustmentCount) {
     }
 
     record PeopleFilter(String q, boolean includeInactive, boolean includeDeparted, SqlScope scope, Long targetPerson) {

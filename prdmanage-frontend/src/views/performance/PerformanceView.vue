@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { performanceApi, performanceMetrics, type PerformanceMetric, type PerformancePerson, type PerformanceRow } from '../../api/performance'
+import { performanceApi, performanceMetrics, type AdjustmentDimension, type PerformanceMetric, type PerformancePerson,
+  type PerformanceRow, type PerformanceTaskMetric, type PerformanceTaskRow } from '../../api/performance'
 import BusinessResults from '../../components/common/BusinessResults.vue'
 import ExportDialog from '../../components/common/ExportDialog.vue'
 import ListFilters from '../../components/common/ListFilters.vue'
@@ -12,11 +13,13 @@ import { useListState } from '../../composables/useListState'
 import { usePageReady, usePageReturn } from '../../composables/usePageReturn'
 import { useSessionStore } from '../../stores/session'
 import { formatAdjustmentScore } from '../performanceAdjustment/presentation'
+import MonthlyAdjustmentDrawer from './MonthlyAdjustmentDrawer.vue'
 import PerformanceAnalysisPanel from './PerformanceAnalysisPanel.vue'
 import PerformancePersonCell from './PerformancePersonCell.vue'
 import PerformanceTaskTable from './PerformanceTaskTable.vue'
 import PerformanceIssueDrawer from './PerformanceIssueDrawer.vue'
 import ScoreDetailDrawer from './ScoreDetailDrawer.vue'
+import TaskScoreDetailDrawer from './TaskScoreDetailDrawer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -63,20 +66,30 @@ const tasks = useBusinessList(task.state, filters, performanceApi.tasks)
 usePageReady(() => loading.value || tasks.loading.value)
 
 const canExport = computed(() => session.can('PERFORMANCE', 'EXPORT'))
+const canViewTasks = computed(() => session.can('RD_TASK', 'VIEW'))
+const canViewAdjustments = computed(() => session.can('PERFORMANCE_ADJUSTMENT', 'VIEW'))
 const exportOpen = ref(false)
-type Drawer = 'score' | 'issue' | 'person'
+type Drawer = 'score' | 'task-score' | 'issue' | 'person' | 'adjustment'
 const activeDrawer = ref<Drawer>()
-function drawerModel(drawer: Drawer) {
+function drawerModel(drawer: Drawer, onClose?: () => void) {
   return computed({
     get: () => activeDrawer.value === drawer,
     set: open => {
-      if (open || activeDrawer.value === drawer) activeDrawer.value = open ? drawer : undefined
+      if (open) activeDrawer.value = drawer
+      else if (activeDrawer.value === drawer) {
+        activeDrawer.value = undefined
+        onClose?.()
+      }
     },
   })
 }
 const scoreOpen = drawerModel('score')
+const taskScoreOpen = drawerModel('task-score')
 const issueOpen = drawerModel('issue')
 const personOpen = drawerModel('person')
+const adjustmentOpen = drawerModel('adjustment', restoreAdjustmentFocus)
+const adjustmentDimension = ref<AdjustmentDimension>('ISSUE')
+let adjustmentTrigger: HTMLElement | undefined
 const personId = ref<string | null>(null)
 const analysis = useTemplateRef('analysis')
 const selectedPerson = ref<Pick<PerformanceRow, 'userId' | 'displayName'>>()
@@ -86,16 +99,19 @@ const selectedMonth = ref('')
 usePageReturn('performance-detail', 'performance', () => {
   if (!selectedPerson.value) return
   if (scoreOpen.value) return { id: selectedPerson.value.userId, context: [selectedMonth.value] }
+  if (taskScoreOpen.value) return { id: selectedPerson.value.userId, context: [selectedMonth.value, 'TASK'] }
   if (issueOpen.value && selectedMetric.value) {
     return { id: selectedPerson.value.userId, context: [selectedMonth.value, selectedMetric.value] }
   }
 }, drawer => {
   const [month, metric] = drawer.context ?? []
-  if (!isMonth(month) || (metric && !Object.hasOwn(performanceMetrics, metric))) return
-  selectedPerson.value = rows.value.find(row => row.userId === drawer.id) ?? { userId: drawer.id, displayName: '' }
+  const taskScore = metric === 'TASK'
+  if (!isMonth(month) || (metric && !taskScore && !Object.hasOwn(performanceMetrics, metric))) return
+  const people = taskScore ? tasks.rows.value : rows.value
+  selectedPerson.value = people.find(row => row.userId === drawer.id) ?? { userId: drawer.id, displayName: '' }
   selectedMonth.value = month
-  selectedMetric.value = metric as PerformanceMetric | undefined
-  activeDrawer.value = metric ? 'issue' : 'score'
+  selectedMetric.value = taskScore ? undefined : metric as PerformanceMetric | undefined
+  activeDrawer.value = taskScore ? 'task-score' : metric ? 'issue' : 'score'
 })
 
 function location(values: typeof defaults) {
@@ -124,10 +140,35 @@ function showIssues(person: PerformanceRow, metric: PerformanceMetric) {
   issueOpen.value = true
 }
 
-function showScore(person: PerformanceRow) {
+function showScore(person: PerformancePerson, drawer: 'score' | 'task-score' = 'score') {
   selectedPerson.value = person
   selectedMonth.value = state.filters.month
-  scoreOpen.value = true
+  activeDrawer.value = drawer
+}
+
+function showAdjustment(person: PerformancePerson, dimension: AdjustmentDimension, event: MouseEvent) {
+  if (!canViewAdjustments.value) return
+  selectedPerson.value = person
+  selectedMonth.value = state.filters.month
+  adjustmentDimension.value = dimension
+  adjustmentTrigger = event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
+  adjustmentOpen.value = true
+}
+
+function restoreAdjustmentFocus() {
+  const trigger = adjustmentTrigger
+  adjustmentTrigger = undefined
+  void nextTick(() => {
+    if (!activeDrawer.value && trigger?.isConnected) trigger.focus({ preventScroll: true })
+  })
+}
+
+function showTasks(person: PerformanceTaskRow, metric: PerformanceTaskMetric) {
+  if (!canViewTasks.value) return
+  void router.push({ name: 'tasks', query: {
+    ownerId: person.userId, ownerName: person.displayName,
+    assessmentMonth: state.filters.month, assessmentMetric: metric, from: route.fullPath,
+  } })
 }
 
 function showPerson(person: PerformancePerson) {
@@ -191,7 +232,12 @@ onMounted(() => {
               :aria-label="`${row.displayName} 考核得分 ${row.score.toFixed(1)}`"
               @click="showScore(row)">{{ row.score.toFixed(1) }}</button>
           </td>
-          <td class="performance-number">{{ formatAdjustmentScore(row.adjustmentScore) }}</td>
+          <td class="performance-number">
+            <button v-if="canViewAdjustments && row.adjustmentScore !== 0" class="text-button performance-link" type="button"
+              :aria-label="`${row.displayName} 绩效调整 ${formatAdjustmentScore(row.adjustmentScore)} 分`"
+              @click="showAdjustment(row, 'ISSUE', $event)">{{ formatAdjustmentScore(row.adjustmentScore) }}</button>
+            <template v-else>{{ formatAdjustmentScore(row.adjustmentScore) }}</template>
+          </td>
           <td class="performance-number">
             <button class="text-button performance-link performance-final" type="button"
               :aria-label="`${row.displayName} 最终得分 ${row.finalScore.toFixed(1)}`"
@@ -202,9 +248,11 @@ onMounted(() => {
     </table>
   </BusinessResults>
   <PerformanceTaskTable class="performance-section" :rows="tasks.rows.value" :total="tasks.total.value" :loading="tasks.loading.value"
-    :failure="tasks.failure.value" :page-num="task.state.pageNum" :page-size="task.state.pageSize"
+    :failure="tasks.failure.value" :page-num="task.state.pageNum" :page-size="task.state.pageSize" :can-view-tasks="canViewTasks"
+    :can-view-adjustments="canViewAdjustments"
     @retry="tasks.load" @page="task.state.pageNum = $event" @size="task.changeSize"
-    @person="showPerson" @analyze="analysis?.selectPerson($event)" />
+    @person="showPerson" @analyze="analysis?.selectPerson($event)" @metric="showTasks" @score="showScore($event, 'task-score')"
+    @adjustment="(row, event) => showAdjustment(row, 'TASK', event)" />
   <PerformanceAnalysisPanel ref="analysis" :month="filters.month" :future-month="filters.month > currentMonth"
     :people-filter="peopleFilter" />
   <PersonDetailDrawer v-model="personOpen" :user-id="personId" :from="route.fullPath" restoration-key="performance-person" />
@@ -214,6 +262,13 @@ onMounted(() => {
     :person="selectedPerson" :metric="selectedMetric" :month="selectedMonth" :from="route.fullPath" />
   <ScoreDetailDrawer v-if="scoreOpen && selectedPerson" v-model="scoreOpen" class="performance-drawer"
     :person="selectedPerson" :month="selectedMonth" :from="route.fullPath" />
+  <TaskScoreDetailDrawer v-if="taskScoreOpen && selectedPerson" :key="`${selectedPerson.userId}:${selectedMonth}:TASK`"
+    v-model="taskScoreOpen" class="performance-drawer" :user-id="selectedPerson.userId" :month="selectedMonth"
+    :from="route.fullPath" />
+  <MonthlyAdjustmentDrawer v-if="adjustmentOpen && selectedPerson"
+    :key="`adjustment:${selectedPerson.userId}:${selectedMonth}:${adjustmentDimension}`"
+    v-model="adjustmentOpen" class="performance-drawer" :user-id="selectedPerson.userId" :month="selectedMonth"
+    :dimension="adjustmentDimension" />
 </template>
 
 <style scoped>

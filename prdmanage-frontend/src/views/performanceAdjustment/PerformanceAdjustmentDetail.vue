@@ -5,7 +5,6 @@ import { performanceAdjustmentApi, type AdjustmentDetail } from '../../api/perfo
 import LoadFeedback from '../../components/common/LoadFeedback.vue'
 import ModalPanel from '../../components/common/ModalPanel.vue'
 import PersonDetailDrawer from '../../components/common/PersonDetailDrawer.vue'
-import PrivateAttachments from '../../components/common/PrivateAttachments.vue'
 import CommentPanel from '../../components/comment/CommentPanel.vue'
 import { isDecimalString } from '../../utils/decimalString'
 import RecordHeading from '../../components/common/RecordHeading.vue'
@@ -14,14 +13,13 @@ import { useListDrillBack } from '../../composables/useListReturn'
 import { usePageReady } from '../../composables/usePageReturn'
 import { usePageReturnStore } from '../../stores/pageReturn'
 import { useSessionStore } from '../../stores/session'
-import { formatTime } from '../../utils/format'
 import IssueOverviewDrawer from '../issue/IssueOverviewDrawer.vue'
 import PresalesOverviewDrawer from '../presales/PresalesOverviewDrawer.vue'
 import RdProjectDrawer from '../rd/RdProjectDrawer.vue'
 import { objectBackLabel } from '../rd/presentation'
+import AdjustmentRecordFields from './AdjustmentRecordFields.vue'
 import {
-  adjustmentBusinessLabel, adjustmentListPath, adjustmentModuleLabels, formatAdjustmentScore,
-  useAdjustmentDrawers, useAdjustmentRemoval,
+  adjustmentListPath, formatAdjustmentScore, useAdjustmentDrawers, useAdjustmentRemoval,
 } from './presentation'
 
 const route = useRoute()
@@ -82,29 +80,7 @@ onScopeDispose(() => { active = false })
       </nav>
       <CommentPanel v-if="showComments" target="PERFORMANCE_ADJUSTMENT" :target-id="id" :anchor-id="anchor" />
       <section v-else class="surface adjustment-details">
-        <dl class="record-details">
-          <dt>考核月份</dt><dd class="mono">{{ row.assessmentMonth }}</dd>
-          <dt>责任人</dt><dd><button class="text-button" type="button" @click="showPerson(row.userId)">{{ row.userName }}</button></dd>
-          <dt>登录账号</dt><dd>{{ row.userNo }}</dd>
-          <dt>考核模块</dt><dd>{{ adjustmentModuleLabels[row.moduleType] }}</dd>
-          <dt>业务名称</dt><dd>
-            <button v-if="row.businessReadable && row.businessId && row.moduleType !== 'OTHER'"
-              class="text-button" type="button" @click="showBusiness(row)">{{ adjustmentBusinessLabel(row) }}</button>
-            <template v-else>{{ adjustmentBusinessLabel(row) }}</template>
-          </dd>
-          <dt v-if="row.businessNo">业务编号</dt><dd v-if="row.businessNo" class="mono">{{ row.businessNo }}</dd>
-          <dt>绩效扣分</dt><dd class="mono">{{ row.performanceDeduction.toFixed(1) }}</dd>
-          <dt>调整分值</dt><dd class="mono">{{ formatAdjustmentScore(row.adjustmentScore) }}</dd>
-          <dt>调整后得分</dt><dd class="mono">{{ row.scoreAfterAdjustment.toFixed(1) }}</dd>
-          <dt>调整说明</dt><dd>{{ row.description }}</dd>
-          <dt>调整人</dt><dd><button class="text-button" type="button" @click="showPerson(row.adjustedBy)">{{ row.adjustedByName }}</button></dd>
-          <dt>调整日期</dt><dd class="mono">{{ row.adjustedOn }}</dd>
-          <dt>创建时间</dt><dd>{{ formatTime(row.createTime) }}</dd>
-          <dt>更新时间</dt><dd>{{ formatTime(row.updateTime) }}</dd>
-        </dl>
-        <h2>附件</h2>
-        <PrivateAttachments v-if="row.attachments.length" v-model="row.attachments" purpose="PERF_ADJUSTMENT_ATTACHMENT" readonly />
-        <p v-else class="muted">暂无附件</p>
+        <AdjustmentRecordFields :row="row" interactive @person="showPerson" @business="showBusiness" />
       </section>
     </template>
   </LoadFeedback>
@@ -124,7 +100,5 @@ onScopeDispose(() => { active = false })
 
 <style scoped>
 .adjustment-details { padding: 20px; }
-.adjustment-details h2 { margin: 20px 0 8px; font-size: 16px; }
-.adjustment-details .text-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .danger-button { color: var(--danger); }
 </style>

@@ -23,6 +23,7 @@ import java.time.LocalDate;
 import java.util.List;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.util.MultiValueMap;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
@@ -43,7 +44,7 @@ class RdTaskController {
                                  @RequestParam(required = false) String q,
                                  @RequestParam(required = false) @Positive Long projectId,
                                  @RequestParam(required = false) @Positive Long packageId,
-                                 @RequestParam(required = false) @Positive Long ownerId,
+                                 @RequestParam MultiValueMap<String, String> query,
                                  @RequestParam(required = false) String status,
                                  @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
                                  LocalDate plannedEndBefore,
@@ -64,10 +65,11 @@ class RdTaskController {
                                  @RequestParam(required = false) String sort,
                                  @RequestParam(defaultValue = "1") int pageNum,
                                  @RequestParam(defaultValue = "10") int pageSize) {
-        var filter = new RdTaskFilter(q, projectId, packageId, ownerId, RdTaskFilter.parseStatuses(status),
+        var owner = RdTaskFilter.ownerFromQuery(query);
+        var filter = new RdTaskFilter(q, projectId, packageId, owner.id(), RdTaskFilter.parseStatuses(status),
                 plannedEndBefore, mine, false, overdue, superOverdue, completedFrom, completedTo,
                 participantId, participantRole, unpackaged, unassignedOwner, visibleProjectOnly, activeProjectOnly,
-                RdTaskFilter.parseAbnormalOnly(abnormalOnly));
+                RdTaskFilter.parseAbnormalOnly(abnormalOnly), owner.assessment());
         return Result.ok(tasks.list(actor, filter, sort, pageNum, pageSize));
     }
 

@@ -149,7 +149,7 @@ class RdCascadeDeleteTest {
         when(locks.current(first)).thenReturn(first);
         when(locks.current(second)).thenReturn(locked(12L, 1));
         var service = new RdTaskService(tasks, null, locks, mock(ObjectAccessService.class), null, null, null,
-                audit, clock, new TransactionTemplate(), null, cleanup, null, 7);
+                audit, clock, new TransactionTemplate(), null, cleanup, null, null, 7);
         var batch = List.of(new TaskDeleteItem(TASK, 0L), new TaskDeleteItem(12L, 0L));
         assertThatThrownBy(() -> service.delete(ADMIN, batch)).isInstanceOfSatisfying(ApiException.class,
                 e -> assertThat(e.errorCode()).isEqualTo("VERSION_CONFLICT"));

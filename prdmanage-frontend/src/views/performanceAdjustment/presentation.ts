@@ -28,7 +28,7 @@ export function formatAdjustmentScore(score: number) {
   return (score > 0 ? '+' : '') + score.toFixed(1)
 }
 
-export function adjustmentBusinessLabel(row: AdjustmentRow) {
+export function adjustmentBusinessLabel(row: Pick<AdjustmentRow, 'moduleType' | 'businessReadable' | 'businessName' | 'businessNo'>) {
   if (row.moduleType === 'OTHER') return '—'
   return (row.businessReadable ? row.businessName : null) || row.businessNo || '关联业务不可查看'
 }
