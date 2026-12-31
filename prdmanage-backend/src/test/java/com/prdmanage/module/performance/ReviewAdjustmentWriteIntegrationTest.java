@@ -10,6 +10,60 @@ import static org.assertj.core.api.Assertions.*;
 
 @EnabledIfEnvironmentVariable(named="PRD_PERFORMANCE_IT",matches="true")
 class ReviewAdjustmentWriteIntegrationTest extends AdjustmentPublicationFixture {
+    @Test void excludedAfterSetAndRestoredAfterReentryKeepsIndividualHistory() throws Exception {
+        db.update("""
+            UPDATE t_review_period SET rule_version='3',source_watermarks=JSON_SET(source_watermarks,
+              '$.ruleVersion','3','$.oaNodePolicy','008','$.oaNodePolicyFromRevision','4') WHERE month=?
+            """,MONTH);
+        db.update("UPDATE t_review_sheet SET rule_version='3' WHERE month=? AND revision=4",MONTH);
+        db.update("UPDATE t_review_oa_fact SET expected_state='VALUE' WHERE run_id=9651020");
+        refresh(4);
+        var first=command("SET").put("fixedDeduction",1);
+        send(first,200);
+        assertThat(amounts(6)).containsExactly("1.50","1.50","1.00");
+        var stale=command("RESTORE");
+        nextNode(6,"05D工程师处理","WORKING",null);
+        assertThat(amounts(7)).isEmpty();
+        assertThat(db.queryForObject("""
+            SELECT COUNT(*) FROM t_review_input WHERE revision=7 AND source_key='adj-shared' AND state='EXCLUDED'
+                AND overdue_days=0
+            """,Integer.class)).isOne();
+        var target="?userId="+MEMBER+"&indicator=SUPPORT";
+        assertThat(read(BASE+target+"&revision=7").at("/page/total").asInt(-1)).isZero();
+        var history=BASE+"/history"+target+"&sourceType=SER01&sourceKey=adj-shared&revision=";
+        var original=read(history+"7").at("/items/0");
+        assertThat(original.required("toRevision").asText()).isEqualTo("6");
+        send(stale,409);
+        send(command("RESTORE").put("requestId","excluded-008"),404);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM t_review_adjustment_change",Integer.class)).isOne();
+        nextNode(7,"05E费用承担部门审批","DONE","2025-05-02");
+        assertThat(amounts(8)).containsExactly("0.50","0.50","0.50");
+        send(command("RESTORE").put("inputId",stale.required("inputId").asText()).put("requestId","stale-008"),404);
+        nextNode(8,"00结束","DONE","2025-05-04");
+        assertThat(amounts(9)).containsExactly("1.50","1.50","1.00");
+        assertThat(read(history+"9").at("/items/0")).isEqualTo(original);
+        send(command("RESTORE"),200);
+        assertThat(amounts(10)).containsExactly("1.50","1.50","1.50");
+        assertThat(amounts(7)).isEmpty();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM t_review_adjustment_change",Integer.class)).isEqualTo(2);
+    }
+
+    private void nextNode(int revision,String node,String quality,String done) {
+        long run=9651020L+revision;
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at,total_count,raw_row_count)
+            VALUES(?,9651001,'{}','SUCCEEDED','DONE','2025-05-06','2025-05-06',1,1)
+            """,run);
+        db.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,plan_on,expected_state,
+                completed_at,completion_field,digest,quality,owner_ids)
+            SELECT workflow_type,danh,source_id,?,'2025-05-06',?,plan_on,'VALUE',?,completion_field,?,?,owner_ids
+            FROM t_review_oa_fact WHERE run_id=9651020
+            """,run,node,done,"008-"+revision,quality);
+        db.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=?",run);
+        refresh(revision);
+    }
+
     @Test void transferredMemberCannotBeChangedViaOldDutyEvenWithIndependentReadRights() throws Exception {
         authenticate(LEAD);
         var original=command("SET").put("fixedDeduction",0);

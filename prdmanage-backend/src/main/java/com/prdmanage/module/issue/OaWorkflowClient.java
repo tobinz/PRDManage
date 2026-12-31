@@ -1,6 +1,8 @@
 package com.prdmanage.module.issue;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.prdmanage.module.integration.OaFieldBatchMapper;
+import com.prdmanage.module.integration.OaFieldDecoder;
+import com.prdmanage.module.integration.OaFieldRow;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import jakarta.annotation.PreDestroy;
@@ -12,7 +14,9 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodySubscriber;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -46,19 +50,17 @@ public class OaWorkflowClient {
         var request = HttpRequest.newBuilder(URI.create(settings.endpointUrl()))
                 .header("Content-Type", "application/json").timeout(Duration.ofSeconds(settings.timeoutSeconds()))
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
+        token.dispatch(settings.workflowType());
         var pending = client.sendAsync(request, ignored -> new LimitedBody(limit));
         token.attach(pending);
         try {
             var response = pending.get(settings.timeoutSeconds(), TimeUnit.SECONDS);
             token.check();
             if (response.statusCode() != 200) throw new IllegalStateException("OA 返回 HTTP " + response.statusCode());
-            var document = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .readTree(response.body());
-            if (document == null || !"0".equals(document.path("code").textValue())) {
-                throw new IllegalStateException("OA 业务响应失败，请核对流程配置及 OA 服务");
-            }
-            if (!(document.path("data") instanceof ArrayNode rows)) throw new IllegalStateException("OA 回包缺少 data 数组");
-            return rows;
+            var decoded = OaFieldDecoder.decode(json, settings.workflowType(), response.body());
+            token.check();
+            token.received(settings.workflowType(), decoded.rows());
+            return decoded.business();
         } catch (TimeoutException e) {
             throw new IllegalStateException("OA 拉取超时", e);
         } catch (ExecutionException e) {
@@ -84,6 +86,42 @@ public class OaWorkflowClient {
     public static class Token {
         private volatile boolean cancelled;
         private CompletableFuture<?> request;
+        private OaFieldBatchMapper batches;
+        private long run;
+        private List<OaFieldRow> rows = List.of();
+        private record Replay(long runId, String danh) {}
+        private final Set<Replay> completedReplays = new HashSet<>();
+
+        // One token owns one run until terminal commit. A restart closes that run without resuming it.
+        // Keep the monitor independent of cancel(), which must also interrupt a pending database write.
+        void replayOnce(long runId, String danh, Runnable action) {
+            synchronized (completedReplays) {
+                check();
+                if (run != 0 && run != runId) throw new IllegalStateException("OA 重放批次不匹配");
+                var key = new Replay(runId, danh);
+                if (completedReplays.contains(key)) return;
+                action.run();
+                completedReplays.add(key);
+            }
+        }
+
+        public void bind(OaFieldBatchMapper batches, long run) {
+            this.batches = batches;
+            this.run = run;
+        }
+
+        private void dispatch(String flow) {
+            if (batches != null) batches.dispatch(flow,run);
+        }
+
+        private void received(String flow, List<OaFieldRow> evidence) {
+            if (batches != null) batches.received(flow,run,evidence.size());
+            rows = evidence;
+        }
+
+        public List<OaFieldRow.Line> lines(List<Integer> positions) {
+            return OaFieldRow.forDocument(rows,positions);
+        }
 
         public synchronized void cancel() {
             cancelled = true;

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.prdmanage.module.performance.review.ReviewCoverageReconciler;
 import com.prdmanage.module.performance.review.ReviewCoverageController;
 import com.prdmanage.module.performance.review.ReviewOaFactMapper;
+import com.prdmanage.module.performance.review.ReviewOaNodeCheckService;
 import java.time.LocalDate;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -30,10 +31,80 @@ class ReviewCoverageIntegrationTest {
 
     @Autowired JdbcTemplate jdbc;
     @Autowired ReviewOaFactMapper facts;
+    @Autowired ReviewOaNodeCheckService nodes;
     @Autowired ReviewCoverageReconciler coverage;
     @Autowired ReviewCoverageController controller;
     @Autowired com.prdmanage.module.performance.review.ReviewRdTaskMapper rd;
     @Autowired com.prdmanage.common.BusinessClock clock;
+
+    @Autowired com.prdmanage.module.performance.review.ReviewOaBackfillService backfill;
+
+    private void frozen(LocalDate cutoff, int revision,boolean latest) {
+        var marks=JsonNodeFactory.instance.objectNode().put("cutoff",cutoff.toString()).put("inputDigest","frozen-sample");
+        marks.putObject("coverage");
+        marks.putArray("batches");
+        if (latest) marks.put("ruleVersion","3").put("oaNodePolicy","008").put("oaNodePolicyFromRevision","1");
+        jdbc.update("""
+            INSERT INTO t_review_period(month,cutoff_date,state,revision,rule_version,source_watermarks)
+            VALUES(?,?,'FROZEN',?,?,?)
+            """,cutoff.withDayOfMonth(1),cutoff,revision,latest?"3":"1",marks.toString());
+    }
+
+    @Test void coverageUsesTheTargetPolicyButLateEvidenceRespectsBothFrozenPolicies() {
+        var today=clock.businessDate();
+        var last=today.withDayOfMonth(1).minusDays(1);
+        var earlier=last.withDayOfMonth(1).minusDays(1);
+        frozen(last,8,true);
+        frozen(earlier,7,false);
+        jdbc.update("""
+            INSERT INTO t_user(id,user_no,display_name,department_id,status,is_system_admin,password_hash,create_time,update_time)
+            SELECT 981021,'review-oa','核对人员',id,'ACTIVE',TRUE,'locked',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3)
+            FROM t_department WHERE dept_no='ROOT'
+            """);
+        var actor=new com.prdmanage.common.CurrentUser(981021,"review-oa","核对人员",true);
+        jdbc.update("""
+            UPDATE t_review_cutover SET activation_month=?,state='ACTIVE',archive_batch='it008',
+              check_summary=JSON_OBJECT('ok',true) WHERE id=1
+            """,earlier.withDayOfMonth(1));
+        jdbc.update("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at,total_count,raw_row_count)
+            VALUES(981221,981021,'{}','SUCCEEDED','DONE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),2,2)
+            """);
+        jdbc.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,
+                       applied_on,completed_at,completion_field,digest,quality,owner_ids,expected_state)
+            VALUES ('SER01','old-plain',981222,981221,UTC_TIMESTAMP(3),'05D工程师处理',?,NULL,'TJRQ05D','legacy-plain','WORKING','[981021]','CLEARED'),
+                   ('SER01','cost',981223,981221,UTC_TIMESTAMP(3),'05E 费用承担部门审批',?,?,'TJRQ05D','legacy-cost','UNASSIGNED','[981021]','CLEARED')
+            """,earlier,today,today);
+        jdbc.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=981221");
+        var restored=backfill.restore(actor,new com.prdmanage.module.performance.review.ReviewOaBackfillService.Request(
+                "restore-008","SER01","981221"));
+        assertThat(restored.required("inserted").asInt()).isZero();
+        assertThat(restored.required("reclassified").asInt()).isEqualTo(2);
+        jdbc.update("""
+            UPDATE t_review_coverage SET state='COMPLETE',baseline_ref='legacy-manifest'
+            WHERE workflow_type='SER01' AND cutoff_date=? AND run_id=981221
+            """,today);
+        assertThat(coverage.status(today,false)).containsEntry("SER01","COMPLETE");
+        assertThat(coverage.status(today,true)).containsEntry("SER01","UNKNOWN");
+        assertThat(coverage.reconcile(actor,"SER01",981221,today,"it008",Map.of("cost","DONE")).state())
+                .isEqualTo("COMPLETE");
+        assertThat(coverage.status(today,true)).containsEntry("SER01","COMPLETE");
+        assertThat(coverage.status(today,false)).containsEntry("SER01","UNKNOWN");
+        assertThat(jdbc.queryForList("""
+                SELECT d.month FROM t_review_difference d JOIN t_review_oa_fact f ON f.id=d.fact_id
+                WHERE f.danh='old-plain'
+                """,LocalDate.class)).containsExactly(earlier.withDayOfMonth(1));
+        for (String status:java.util.List.of("RUNNING","FAILED")) {
+            jdbc.update("""
+                INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at)
+                VALUES(?,981021,'{}',?,'DONE',UTC_TIMESTAMP(3),NULL)
+                """, "RUNNING".equals(status)?981224:981225,status);
+            assertThat(coverage.status(today)).containsEntry("SER01","INCOMPLETE");
+        }
+        assertThat(jdbc.queryForObject("SELECT SUM(revision) FROM t_review_period WHERE state='FROZEN'",Integer.class)).isEqualTo(15);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM t_review_input",Integer.class)).isZero();
+    }
 
     @Test void successfulRunsOnlyAndCoverageIsBoundToTheOwnerSnapshot() throws Exception {
         var today = clock.businessDate();
@@ -52,8 +123,7 @@ class ReviewCoverageIntegrationTest {
         var rows = JsonNodeFactory.instance.arrayNode();
         var row = rows.addObject().put("NODENAME","05D工程师处理").put("SHENQRQ",today.minusDays(7).toString())
                 .put("TJRQ05D",today.toString());
-        jdbc.update("INSERT INTO t_review_period(month,cutoff_date,state,revision) VALUES(?,?,'FROZEN',1)",
-                today.withDayOfMonth(1),today);
+        frozen(today,1,false);
         for (long run : new long[]{981023,981024,981025,981026}) {
             jdbc.update("""
                 INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at)
@@ -116,7 +186,7 @@ class ReviewCoverageIntegrationTest {
             SELECT 981121,'late-review-oa','核对人员',id,'ACTIVE',TRUE,'locked',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3)
             FROM t_department WHERE dept_no='ROOT'
             """);
-        jdbc.update("INSERT INTO t_review_period(month,cutoff_date,state,revision) VALUES(?,?,'FROZEN',7)",month,cutoff);
+        frozen(cutoff,7,false);
         jdbc.update("""
             INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at)
             VALUES(981122,981121,'{}','SUCCEEDED','DONE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
@@ -140,6 +210,71 @@ class ReviewCoverageIntegrationTest {
                 SELECT COUNT(*) FROM t_review_period WHERE month=? AND state='FROZEN' AND revision=7
                 """,Integer.class,month)).isOne();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM t_review_input WHERE month=?",Integer.class,month)).isZero();
+    }
+
+    @Test void initialMaintenanceBatchUsesLatestSuccessfulNodeWithoutDeductionLinks() {
+        var today=clock.businessDate();
+        var actor=new com.prdmanage.common.CurrentUser(981021,"review-009","核对人员",true);
+        jdbc.update("""
+            INSERT INTO t_user(id,user_no,display_name,department_id,status,is_system_admin,password_hash,create_time,update_time)
+            SELECT 981021,'review-009','核对人员',id,'ACTIVE',TRUE,'locked',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3)
+            FROM t_department WHERE dept_no='ROOT'
+            """);
+        jdbc.update("""
+            UPDATE t_review_cutover SET activation_month=?,state='ACTIVE',archive_batch='it009',
+              check_summary=JSON_OBJECT('ok',true) WHERE id=1
+            """,today.withDayOfMonth(1));
+        jdbc.update("""
+            INSERT INTO t_issue(id,issue_no,title,type,status,proposed_by,proposed_on,expected_completion_date,
+                problem_html,create_time,update_time)
+            VALUES(981400,'009-MAINT','双入口同一工单','REQUIREMENT','IN_PROGRESS',981021,?,?,'',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+            """,today.minusDays(5),today.minusDays(3));
+        jdbc.update("INSERT INTO t_issue_participant(issue_id,role,user_id,create_time) VALUES(981400,'OWNER',981021,UTC_TIMESTAMP(3))");
+        for (int id=981401;id<=981405;id++) {
+            String status=id==981404?"PARTIAL_FAILED":id==981405?"FAILED":"SUCCEEDED";
+            jdbc.update("""
+                INSERT INTO t_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at,raw_row_count,total_count)
+                VALUES(?,981021,'{}',?,'DONE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),2,1)
+                """,id,status);
+            jdbc.update("""
+                INSERT INTO t_oa_field_batch(workflow_type,run_id,issue_run_id,origin,dispatch_at,received_at)
+                VALUES('BSCM04',?,?,?,UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """,id,id,id==981401?"INITIAL":"MANUAL");
+            var rows=JsonNodeFactory.instance.arrayNode();
+            for (int detail=1;detail<=2;detail++)
+                rows.addObject().put("DANH","009-MAINT").put("SHENQRQ",today.minusDays(5).toString())
+                    .put("YUJWCRQ",today.minusDays(3).toString())
+                    .put("NODENAME",id==981402 || id==981403?"01其他":"04问题处理");
+            facts.observe("BSCM04","009-MAINT",981400,id,rows);
+            coverage.finished("BSCM04",id);
+            assertThat(coverage.status(today,true)).containsEntry("BSCM04",id<=981403?"UNKNOWN":"INCOMPLETE");
+            if (id==981401) {
+                assertThat(nodes.check(actor,"BSCM04","009-MAINT",981400,id).decision()).isEqualTo("CANDIDATE");
+                assertThat(facts.load008(today)).filteredOn(t->"009-MAINT".equals(t.sourceKey())).singleElement()
+                    .satisfies(task->assertThat(task.overdueDays()).isPositive());
+            }
+            if (id==981403) {
+                assertThat(coverage.reconcile(actor,"BSCM04",id,today,"009-empty",Map.of()).state()).isEqualTo("COMPLETE");
+                coverage.finished("BSCM04",id);
+                assertThat(coverage.status(today,true)).containsEntry("BSCM04","COMPLETE");
+            }
+        }
+        assertThat(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM t_review_task t JOIN t_review_input i ON i.id=t.input_id
+            WHERE i.source_type='BSCM04' AND i.source_key='009-MAINT'
+            """,Integer.class)).isZero();
+        var result=nodes.check(actor,"BSCM04","009-MAINT",981400,981403);
+        assertThat(result.cutoff()).isEqualTo(today);
+        assertThat(result.selectedRunId()).isEqualTo("981403");
+        assertThat(result.decision()).isEqualTo("EXCLUDED");
+        assertThat(result.reasonCode()).isEqualTo("NODE_EXCLUDED");
+        for (int id : new int[]{981401,981402,981404,981405})
+            assertThat(nodes.check(actor,"BSCM04","009-MAINT",981400,id).reasonCode()).isEqualTo("OTHER_BATCH");
+        assertThat(facts.load008(today)).filteredOn(t->"009-MAINT".equals(t.sourceKey())).singleElement().satisfies(task->{
+            assertThat(task.sourceVersion()).isEqualTo(result.selectedRunId());
+            assertThat(task.state()).isEqualTo("EXCLUDED");
+            assertThat(task.overdueDays()).isZero();
+        });
     }
 
     @Test void observesRepeatedFactsWithoutOverwritingChanges() {

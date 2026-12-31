@@ -3,13 +3,17 @@ import { ref } from 'vue'
 import { supportLabels, type SupportWorkflow } from '../../api/supportTypes'
 import OaSyncSettingsForm from './OaSyncSettingsForm.vue'
 import OaSchedulePanel from './OaSchedulePanel.vue'
+import OaFieldInitializationPanel from './OaFieldInitializationPanel.vue'
+import { useSessionStore } from '../../stores/session'
 
+const session = useSessionStore()
 const workflow = ref<SupportWorkflow>('SER01')
 const options: SupportWorkflow[] = ['COM04', 'SER01', 'BSAL05', 'SER02']
 </script>
 
 <template>
   <div class="oa-settings">
+    <OaFieldInitializationPanel v-if="session.user?.systemAdmin && session.can('ISSUE', 'VIEW')" />
     <OaSchedulePanel />
     <OaSyncSettingsForm mode="issue" title="需求与 Bug 同步配置（BSCM04）" />
     <label class="filter-field">技术支持同步类型

@@ -3,6 +3,10 @@ package com.prdmanage.module.issue;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.BusinessClock;
+import com.prdmanage.module.integration.OaFieldBatchMapper;
+import com.prdmanage.module.integration.OaFieldInitMapper;
+import com.prdmanage.module.integration.OaFieldReconciliation;
+import com.prdmanage.module.performance.review.ReviewCoverageReconciler;
 import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,6 +37,9 @@ public class OaSyncRunMapper {
             FROM %s r
             """;
     private final JdbcClient jdbc;
+    private final OaFieldBatchMapper batches;
+
+    public OaFieldBatchMapper batches() { return batches; }
     private final BusinessClock clock;
     private final ObjectMapper json;
     private final String runTable;
@@ -45,6 +52,7 @@ public class OaSyncRunMapper {
 
     private OaSyncRunMapper(JdbcClient jdbc, BusinessClock clock, ObjectMapper json, String runTable, String failureTable) {
         this.jdbc = jdbc;
+        this.batches = new OaFieldBatchMapper(jdbc, clock);
         this.clock = clock;
         this.json = json;
         this.runTable = runTable;
@@ -77,6 +85,11 @@ public class OaSyncRunMapper {
                 .param(workflow).query(Snapshot.class).optional().orElse(null);
     }
 
+    public boolean activeIssue() {
+        return jdbc.sql("SELECT id FROM t_oa_sync_run WHERE finished_at IS NULL LIMIT 1 FOR UPDATE")
+                .query(Long.class).optional().isPresent();
+    }
+
     public Long activeSupportId(String workflow) {
         return jdbc.sql("SELECT id FROM t_presales_oa_sync_run WHERE workflow_type=? AND finished_at IS NULL FOR UPDATE")
                 .param(workflow).query(Long.class).optional().orElse(null);
@@ -89,6 +102,10 @@ public class OaSyncRunMapper {
     }
 
     public long createSupport(long actor, OaWorkflowClient.Settings settings) {
+        return createSupport(actor, settings, "MANUAL");
+    }
+
+    public long createSupport(long actor, OaWorkflowClient.Settings settings, String origin) {
         com.prdmanage.module.performance.review.ReviewSourceLock.lock(jdbc);
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
@@ -96,33 +113,49 @@ public class OaSyncRunMapper {
                 VALUES (?, ?, ?, 'QUEUED', 'QUEUED', ?)
                 """).params(settings.workflowType(), actor, json.valueToTree(settings).toString(), clock.utcDateTime())
                 .update(key, "id");
-        return key.getKey().longValue();
+        long id = key.getKey().longValue();
+        batches.create(settings.workflowType(), id, origin, settings.startDate());
+        return id;
     }
 
     public long create(long actor, OaWorkflowClient.Settings settings) {
+        return create(actor, settings, "MANUAL");
+    }
+
+    public long create(long actor, OaWorkflowClient.Settings settings, String origin) {
         com.prdmanage.module.performance.review.ReviewSourceLock.lock(jdbc);
         var key = new GeneratedKeyHolder();
         jdbc.sql("""
                 INSERT INTO %s (started_by, config_snapshot, status, stage, started_at)
                 VALUES (?, ?, 'QUEUED', 'QUEUED', ?)
                 """.formatted(runTable)).params(actor, json.valueToTree(settings).toString(), clock.utcDateTime()).update(key, "id");
-        return key.getKey().longValue();
+        long id = key.getKey().longValue();
+        batches.create(settings.workflowType(), id, origin, settings.startDate());
+        return id;
     }
 
     public void fetching(long id) {
-        jdbc.sql("UPDATE %s SET status='RUNNING',stage='FETCHING' WHERE id=?".formatted(runTable))
-                .param(id).update();
+        int updated = jdbc.sql("""
+                UPDATE %s SET status='RUNNING',stage='FETCHING'
+                WHERE id=? AND status='QUEUED' AND stage='QUEUED' AND finished_at IS NULL AND batch_error IS NULL
+                """.formatted(runTable)).param(id).update();
+        if (updated != 1) throw new IllegalStateException("OA 批次已失效，不能开始拉取");
     }
 
     public void applying(long id, int rows, int items) {
-        jdbc.sql("UPDATE %s SET stage='APPLYING', raw_row_count=?,total_count=? WHERE id=?".formatted(runTable))
-                .params(rows, items, id).update();
+        // The validated response owns the denominator. Grouping cannot replace it or reopen a finished run.
+        int updated = jdbc.sql("""
+                UPDATE %s SET stage='APPLYING',total_count=?
+                WHERE id=? AND status='RUNNING' AND stage='FETCHING' AND raw_row_count=?
+                  AND total_count IS NULL AND finished_at IS NULL AND batch_error IS NULL
+                """.formatted(runTable)).params(items, id, rows).update();
+        if (updated != 1) throw new IllegalStateException("OA 批次已失效或实收行数不一致");
     }
 
     void replaying(long id, int extraItems) {
         int updated = jdbc.sql("""
                 UPDATE %s SET stage='REPLAYING',total_count=total_count+?
-                WHERE id=? AND finished_at IS NULL
+                WHERE id=? AND status='RUNNING' AND stage='APPLYING' AND finished_at IS NULL AND batch_error IS NULL
                 """.formatted(runTable)).params(extraItems, id).update();
         if (updated != 1) throw new IllegalStateException("批次已结束或不存在");
     }
@@ -133,9 +166,13 @@ public class OaSyncRunMapper {
 
     public boolean finish(long id, String error) {
         com.prdmanage.module.performance.review.ReviewSourceLock.lock(jdbc);
+        boolean issue = "t_oa_sync_run".equals(runTable);
+        var check = OaFieldReconciliation.check(jdbc, json, issue, id, error);
+        String evidence = !check.consistent() ? "OA 实收行、单据或失败明细对账不一致"
+                : check.unprocessed() > 0 ? "已核实未处理 " + check.unprocessed() + " 行" : null;
         int changed = jdbc.sql("""
                 UPDATE %s SET
-                  status=CASE WHEN batch_error IS NOT NULL OR :error IS NOT NULL OR total_count IS NULL
+                  status=CASE WHEN batch_error IS NOT NULL OR :error IS NOT NULL OR :evidence IS NOT NULL OR total_count IS NULL
                                 OR total_count<>created_count+updated_count+unchanged_count+failed_count THEN 'FAILED'
                               WHEN failed_count=0 THEN 'SUCCEEDED'
                               WHEN failed_count=total_count THEN 'FAILED'
@@ -146,22 +183,29 @@ public class OaSyncRunMapper {
                            THEN CONCAT('应处理 ',total_count,' 项，已提交 ',
                                        created_count+updated_count+unchanged_count+failed_count,' 项，剩余 ',
                                        GREATEST(0,total_count-created_count-updated_count-unchanged_count-failed_count),' 项')
-                    END),''),
+                    END,:evidence),''),
                   stage='DONE', finished_at=:now
                 WHERE id=:id AND finished_at IS NULL
-                """.formatted(runTable)).param("error", error).param("now", clock.utcDateTime()).param("id", id).update();
+                """.formatted(runTable)).param("error", error).param("evidence", evidence)
+                .param("now", clock.utcDateTime()).param("id", id).update();
         if (changed == 0) return false;
+        OaFieldInitMapper.finish(jdbc, issue, id, "服务重启，同步中断".equals(error), clock.utcDateTime());
         OaScheduleCompletion.finished(jdbc,runTable,id,clock.utcDateTime());
         return true;
     }
 
-    public void recover() {
-        jdbc.sql("""
-                UPDATE %s SET status='FAILED',stage='DONE',finished_at=?,
-                  batch_error=CONCAT(COALESCE(batch_error,'服务重启，同步中断'),
-                    IF(total_count IS NULL,'',CONCAT('，剩余 ',total_count-created_count-updated_count-unchanged_count-failed_count,' 项')))
-                WHERE finished_at IS NULL
-                """.formatted(runTable)).param(clock.utcDateTime()).update();
+    public void recover(ReviewCoverageReconciler coverage) {
+        boolean issue = "t_oa_sync_run".equals(runTable);
+        var interrupted = jdbc.sql("SELECT id FROM " + runTable + " WHERE finished_at IS NULL FOR UPDATE")
+                .query(Long.class).list();
+        for (var id : interrupted) {
+            if (finish(id, "服务重启，同步中断")) {
+                String flow = issue ? "BSCM04" : jdbc.sql("SELECT workflow_type FROM t_presales_oa_sync_run WHERE id=?")
+                        .param(id).query(String.class).single();
+                coverage.finished(flow, id);
+            }
+        }
+        OaFieldInitMapper.finish(jdbc, issue, null, false, clock.utcDateTime());
     }
 
     public enum Result {
@@ -182,10 +226,17 @@ public class OaSyncRunMapper {
 
     public void fail(long runId, String danh, List<Integer> numbers, String archiveDate,
                      String stage, String code, String reason, String rawRows) {
+        var ordered = numbers.stream().distinct().sorted().toList();
+        String lines = json.valueToTree(ordered).toString();
+        jdbc.sql("SELECT id FROM " + runTable + " WHERE id=? AND finished_at IS NULL FOR UPDATE")
+                .param(runId).query(Long.class).single();
+        if (jdbc.sql("SELECT 1 FROM " + failureTable
+                + " WHERE run_id=? AND stage=? AND row_numbers=CAST(? AS JSON) LIMIT 1")
+                .params(runId,stage,lines).query(Integer.class).optional().isPresent()) return;
         jdbc.sql("""
                 INSERT INTO %s (run_id,danh,row_numbers,archive_date,stage,error_code,reason,raw_rows)
                 VALUES (?,?,?,?,?,?,?,?)
-                """.formatted(failureTable)).params(runId, danh, json.valueToTree(numbers).toString(),
+                """.formatted(failureTable)).params(runId, danh, lines,
                         archiveDate, stage, code, reason, rawRows).update();
         count(runId, Result.FAILED, false);
     }

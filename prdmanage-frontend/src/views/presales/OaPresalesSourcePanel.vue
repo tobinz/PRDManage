@@ -1,20 +1,15 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { supportType } from '../../api/supportTypes'
-import { supportSyncFor, presalesReasonLabels, type PresalesOaSource } from '../../api/oaSync'
+import { supportSyncFor, presalesReasonLabels } from '../../api/oaSync'
 import type { EntityId } from '../../utils/decimalString'
 import { formatTime } from '../../utils/format'
-import { describeError } from '../../composables/useFormFeedback'
-import LoadFeedback from '../../components/common/LoadFeedback.vue'
+import OaFieldHistory from '../../components/common/OaFieldHistory.vue'
 
-const workflow = supportType(useRoute().query.workflowType)
-const presalesOaSyncApi = supportSyncFor(workflow)
-const props = defineProps<{ supportId: EntityId }>()
-const source = ref<PresalesOaSource | null>()
-const loading = ref(false)
-const loadError = ref('')
-let active = true
+const route = useRoute()
+const presalesOaSyncApi = computed(() => supportSyncFor(supportType(route.query.workflowType)))
+defineProps<{ supportId: EntityId }>()
 const labels: Record<string, string> = {
   DANH: '单号', YUJWCRQ: '预计完成日期', SHENQRQ: '申请日期', QICR: '起草人', SHENQR: '申请人', KEHMC: '客户名称',
   RENWCLR: '任务处理人', KEFXQMS: '客服需求描述', YIJIAN_RWFZR: '任务负责人意见', BAOGAO1: '报告',
@@ -24,22 +19,6 @@ const labels: Record<string, string> = {
   KEHUMC: '客户', JINCHANGQR: '实施进场需确认', RUANJSSNR: '软件实施内容描述', JIHRJDZRQ: '计划软件定制需求交付日期',
   RUANJFZR: '软件负责人', CHULSM: '处理说明', TIJSJ: '06 软件处理节点提交时间',
   YONGHMC: '用户名称', KEHXQMS: '客服需求描述', GONGCSCL: '工程师处理', YJ: '意见', FUWRY: '服务人员', WEIHZJ1: '维护总结',
-}
-
-async function load() {
-  if (loading.value) return
-  loading.value = true
-  loadError.value = ''
-  try {
-    const data = await presalesOaSyncApi.source(props.supportId)
-    if (active) {
-      source.value = data
-    }
-  } catch (error) {
-    if (active) loadError.value = describeError(error)
-  } finally {
-    if (active) loading.value = false
-  }
 }
 
 const dateReasons = {
@@ -55,13 +34,11 @@ function rawValue(value: unknown) {
   return value === null || value === undefined || value === '' ? '—' : value
 }
 
-onMounted(load)
-onBeforeUnmount(() => { active = false })
 </script>
 
 <template>
-  <LoadFeedback :loading="loading" :failure="loadError" :empty="source === null" empty-text="暂无 OA 来源记录" @retry="load">
-    <template v-if="source">
+  <OaFieldHistory :api="presalesOaSyncApi" :object-id="supportId">
+    <template #summary="{ source }">
       <dl class="record-details">
         <dt>OA 单号</dt><dd class="mono">{{ source.danh }}</dd>
         <dt>同步时间</dt><dd>{{ formatTime(source.syncedAt) }}</dd>
@@ -73,6 +50,8 @@ onBeforeUnmount(() => { active = false })
         </template>
       </dl>
       <p v-if="source.expectedState">原始记录显示最近收到的内容，预计完成日期以成功批次为准。</p>
+    </template>
+    <template #records="{ source }">
       <details v-for="(row, index) in source.rawRows" :key="index" :open="index === 0">
         <summary>OA 原始记录 {{ index + 1 }} / {{ source.rawRows.length }}</summary>
         <dl class="record-details source-fields">
@@ -82,7 +61,7 @@ onBeforeUnmount(() => { active = false })
         </dl>
       </details>
     </template>
-  </LoadFeedback>
+  </OaFieldHistory>
 </template>
 
 <style scoped>

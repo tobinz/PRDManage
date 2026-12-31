@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.prdmanage.module.integration.OaCustomerNames;
+import com.prdmanage.module.integration.OaFieldRow;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -36,7 +37,7 @@ final class OaIssueBatch {
         int number = 0;
         for (JsonNode row : rows) {
             token.check();
-            String danh = trim(row.path("DANH").asText(""));
+            String danh = documentKey(row);
             Item item = validDanh(danh) ? unique.get(danh) : null;
             if (item == null) {
                 item = new Item(danh, new ArrayList<>(), JsonNodeFactory.instance.arrayNode());
@@ -47,6 +48,19 @@ final class OaIssueBatch {
             item.rows.add(row);
         }
         return items;
+    }
+
+    private static String documentKey(JsonNode row) {
+        // New responses use canonical business keys. A legacy source may retain the OA spelling.
+        JsonNode value = row.get("DANH");
+        var fields = row.fields();
+        while (fields.hasNext()) {
+            var field = fields.next();
+            if (!"DANH".equalsIgnoreCase(field.getKey())) continue;
+            if (value != null && !value.equals(field.getValue())) return "";
+            value = field.getValue();
+        }
+        return value == null ? "" : trim(value.asText(""));
     }
 
     static boolean validDanh(String value) {
@@ -92,6 +106,11 @@ final class OaIssueBatch {
     }
 
     record Item(String danh, List<Integer> numbers, ArrayNode rows) {
+        // Only real response rows have positions in the token. Do not call for local replays.
+        List<OaFieldRow.Line> lines(OaWorkflowClient.Token token) {
+            return token.lines(numbers);
+        }
+
         String digest() {
             List<byte[]> encodings = new ArrayList<>(rows.size());
             for (var row : rows) {

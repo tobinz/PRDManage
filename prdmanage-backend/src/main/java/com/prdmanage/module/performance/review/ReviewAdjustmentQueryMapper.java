@@ -133,10 +133,8 @@ public class ReviewAdjustmentQueryMapper {
                 FROM t_review_sheet s JOIN t_user u ON u.id=s.user_id
                 JOIN t_review_task t ON t.sheet_id=s.id
                 JOIN t_review_input i ON i.id=t.input_id AND i.month=s.month AND i.revision=s.revision
-                """ + ReviewAccessMapper.FACT + where + """
-                 AND i.state='INCLUDED' AND i.overdue_days>0 AND t.indicator IN ('SUPPORT','RD')
-                 AND ((i.source_type='RD_TASK')=(t.indicator='RD')) AND
-                """ + scope.sources().predicate();
+                """ + ReviewAccessMapper.FACT + where + " AND " + ReviewAdjustmentChangeMapper.DEDUCTIBLE
+                + " AND " + scope.sources().predicate();
         if (filter.indicator()!=null) return tasks+" AND t.indicator=:key";
         return tasks+" UNION ALL "+manual;
     }

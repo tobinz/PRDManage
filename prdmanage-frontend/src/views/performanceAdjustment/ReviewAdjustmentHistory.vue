@@ -12,6 +12,7 @@ import { eventKinds } from '../performance/review/reviewEvents'
 import { checkReviewDenial } from '../performance/review/reviewRefresh'
 import { adjustmentTypes, deduction } from './adjustments'
 import ReviewAdjustmentImpact from './ReviewAdjustmentImpact.vue'
+import ReviewAdjustmentBasis from './ReviewAdjustmentBasis.vue'
 
 const props = defineProps<{
   month: string; target: AdjustmentTarget; locator?: AdjustmentHistoryLocator; displayName?: string; focusChange?: string
@@ -133,6 +134,8 @@ onUnmounted(() => {
             :before="row.beforeValue" :after="row.afterValue" />
           <small>月表版本 {{ row.fromRevision }} → {{ row.toRevision }} · 截至 {{ row.cutoffDate }} · 规则 {{ row.ruleVersion }}</small>
           <small>变更号 {{ row.changeId }} · 请求号 {{ row.requestId }}</small>
+          <ReviewAdjustmentBasis v-if="row.indicator === 'SUPPORT' && row.sourceType" :month="month"
+            :target="target" :change-id="row.changeId" :initial="row.toRevision" @refresh="emit('refresh')" />
         </li>
       </ol>
     </LoadFeedback>

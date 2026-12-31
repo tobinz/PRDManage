@@ -18,12 +18,8 @@ final class ReviewExpectedMonthInitializer implements SmartInitializingSingleton
     private final ReviewTypes dates;
     private final OperationAudit audit;
     private final TransactionTemplate tx;
-    private final java.time.LocalDate scoringFrom;
-
     ReviewExpectedMonthInitializer(ReviewPeriodMapper periods,ReviewTypes dates,OperationAudit audit,
-                                   PlatformTransactionManager transactions,
-            @org.springframework.beans.factory.annotation.Value("${prdmanage.review.scoring-from:}") String scoringFrom) {
-        this.scoringFrom=scoringFrom.isBlank()?null:dates.month(scoringFrom);
+                                   PlatformTransactionManager transactions) {
         this.periods=periods;
         this.dates=dates;
         this.audit=audit;
@@ -33,15 +29,7 @@ final class ReviewExpectedMonthInitializer implements SmartInitializingSingleton
     @Override public void afterSingletonsInstantiated() {
         tx.executeWithoutResult(status -> {
             var cut=periods.lockCutover();
-            if (scoringFrom!=null && cut.scoringFromMonth()!=null && !scoringFrom.equals(cut.scoringFromMonth()))
-                throw ReviewErrors.conflict("加减分启用月与已登记月份不一致");
-            if (scoringFrom!=null && cut.scoringFromMonth()==null) {
-                if (!periods.initializeScoringMonth(scoringFrom)) throw ReviewErrors.conflict("加减分启用月登记冲突");
-                audit.record(null,"REVIEW_CUTOVER",1,"ENABLE_SCORING_V3",
-                        JsonNodeFactory.instance.objectNode().put("scoringFromMonth",scoringFrom.toString())
-                                .put("version",Long.toString(cut.version()+1)));
-                cut=periods.lockCutover();
-            }
+            // Keep recorded scoring months for history. Starting the server is never an approval.
             if (cut.expectedFromMonth()!=null) return;
             var month=dates.current();
             if (!periods.initializeExpectedMonth(month)) throw ReviewErrors.conflict("预计日期启用月登记冲突");

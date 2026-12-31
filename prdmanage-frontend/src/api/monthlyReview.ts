@@ -132,6 +132,20 @@ interface AdjustmentImpact {
   beforeValue: AdjustmentValue | null
   afterValue: AdjustmentValue | null
 }
+export interface AdjustmentBasis {
+  inputId: EntityId
+  evidenceRevision: EntityVersion
+  ruleVersion: string
+  nodePolicy: 'LEGACY' | '008'
+  state: 'INCLUDED' | 'EXCLUDED' | 'PENDING'
+  nodeName: string | null
+  plannedOn: string | null
+  completedOn: string | null
+  overdueDays: number
+  originalDeduction: number
+  effectiveDeduction: number
+  fixedDeduction: number | null
+}
 export interface AdjustmentHistoryEntry extends AdjustmentImpact {
   roleCode?: RoleCode | null
   displayName: string
@@ -375,6 +389,8 @@ export const monthlyReview = {
     request<ReviewAdjustmentDetail>({ url: adjustments(month) + '/detail', params, signal }),
   adjustmentHistory: (month: string, params: AdjustmentTarget & { pageNum: number; pageSize: number; focus?: boolean } & Partial<AdjustmentHistoryLocator>, signal?: AbortSignal) =>
     request<Page<AdjustmentHistoryEntry>>({ url: adjustments(month) + '/history', params, signal }),
+  adjustmentBasis: (month: string, params: AdjustmentTarget & { changeId: EntityId; evidenceRevision: EntityVersion }, signal?: AbortSignal) =>
+    request<AdjustmentBasis>({ url: adjustments(month) + '/history/basis', params, signal }),
   changeAdjustment: (month: string, data: AdjustmentCommand & { requestId: string }) =>
     request<AdjustmentReceipt>({ url: adjustments(month) + '/changes', method: 'post', data }),
   roles: () => request<ReviewRole[]>({ url: roles }),

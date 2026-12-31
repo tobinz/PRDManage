@@ -31,11 +31,13 @@ public class ReviewAdjustmentHistoryMapper {
                 AND s.revision=IF(c.operation IN ('REMOVE','CLEAR_ZERO'),c.from_revision,c.to_revision)
             LEFT JOIN t_review_role historical_role ON historical_role.id=s.role_id
             """;
+    // Use the change's own revision on both sides of the 008 boundary. Never reinterpret
+    // its original task from the latest workflow or from the period's current watermark.
     private static final String TASK = """
             JOIN t_review_input i ON i.month=s.month AND i.revision=s.revision
                 AND i.source_type=c.source_type AND i.source_key=c.source_key
             JOIN t_review_task t ON t.sheet_id=s.id AND t.input_id=i.id AND t.indicator=c.indicator
-            """+ReviewAccessMapper.FACT;
+            """+" AND "+ReviewAdjustmentChangeMapper.DEDUCTIBLE+ReviewAccessMapper.FACT;
     private static final String EVENT = """
             JOIN t_review_event e ON e.sheet_id=s.id AND e.event_key=c.event_key AND e.indicator=c.indicator
             """;
@@ -104,6 +106,37 @@ public class ReviewAdjustmentHistoryMapper {
         String sql="SELECT "+SELECT+from(scope,filter,params)+" AND c.id=:change";
         return db.sql(sql).params(params).param("change",change).query().listOfRows().stream()
                 .findFirst().orElseThrow(ReviewErrors::missing);
+    }
+
+    // A refresh may publish a new input without writing a new adjustment. Check access to
+    // the requested snapshot independently of the change that identified this order.
+    Map<String,Object> basis(Period p,Scope scope,Filter filter,Locator key,long revision) {
+        var params=ReviewAdjustmentQueryMapper.parameters(p,scope);
+        params.put("user",filter.userId());
+        params.put("source",key.sourceType());
+        params.put("sourceKey",key.sourceKey());
+        params.put("evidence",revision);
+        String original="("+scope.originalPeople().predicate()+") AND ("+scope.originalSources().predicate()+")";
+        String sql="SELECT IF("+original+",f.node_name,NULL) AS nodeName,"+"""
+                CAST(i.id AS CHAR) AS inputId,i.state,s.rule_version AS ruleVersion,
+                i.planned_on AS plannedOn,i.completed_on AS completedOn,i.overdue_days AS overdueDays,
+                t.effective_deduction AS effectiveDeduction,decision.fixed_deduction AS fixedDeduction
+            FROM t_review_sheet s JOIN t_user u ON u.id=s.user_id
+            LEFT JOIN t_review_role historical_role ON historical_role.id=s.role_id
+            JOIN t_review_input i ON i.month=s.month AND i.revision=s.revision
+                AND i.source_type=:source AND i.source_key=:sourceKey
+            LEFT JOIN t_review_task t ON t.sheet_id=s.id AND t.input_id=i.id AND t.indicator='SUPPORT'
+            LEFT JOIN t_review_adjustment_change decision ON decision.id=t.adjustment_change_id
+                AND decision.month=s.month AND decision.user_id=s.user_id AND decision.indicator='SUPPORT'
+                AND decision.source_type=i.source_type AND decision.source_key=i.source_key AND decision.to_revision<=s.revision
+            """+ReviewAccessMapper.FACT+"""
+            WHERE s.month=:month AND s.user_id=:user AND s.revision=:evidence
+                AND (t.input_id IS NOT NULL OR (i.state='EXCLUDED' AND EXISTS
+                    (SELECT 1 FROM t_review_owner o WHERE o.input_id=i.id AND o.user_id=s.user_id)))
+            """+" AND ("+scope.people().predicate()+") AND ("+scope.sources().predicate()+")"+historicalRoleAccess(scope);
+        if (!scope.writer().admin() && scope.writer().memberRole()!=null)
+            sql+=" AND (historical_role.code=:dutyRole OR ("+original+"))";
+        return db.sql(sql).params(params).query().listOfRows().stream().findFirst().orElseThrow(ReviewErrors::missing);
     }
 
     PageResult<Map<String,Object>> history(Period p,Scope scope,Filter filter,Locator locator,Long focusRevision) {

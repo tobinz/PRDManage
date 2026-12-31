@@ -10,6 +10,73 @@ class ReviewAdjustmentHistoryContractTest extends ReviewAdjustmentEventFixture {
     private static final String HISTORY=BASE+"/history?revision=3&userId=9651002&indicator=";
     private static final String DETAIL=BASE+"/detail?revision=3&userId=9651002&indicator=";
 
+    @Test void historicalSetRemainsReadableAfterItsSourceIsExcludedUnder008() throws Exception {
+        task(9651051,"SER01","before-policy","INCLUDED",2);
+        db.update("""
+            INSERT INTO t_review_adjustment_change(id,month,user_id,indicator,source_type,source_key,operation,origin,
+              actor_id,request_id,from_revision,to_revision,cutoff_date,rule_version,fixed_deduction,description,before_value,after_value)
+            VALUES(9651051,'2025-05-01',9651002,'SUPPORT','SER01','before-policy','SET','LIST',9651001,'old-set',
+              2,3,'2025-05-31','3',0.5,'原核定',JSON_OBJECT('present',true),JSON_OBJECT('present',true,'effectiveDeduction',0.5))
+            """);
+        db.update("UPDATE t_review_sheet SET rule_version='3' WHERE revision=3");
+        db.update("UPDATE t_review_task SET adjustment_change_id=9651051,effective_deduction=0.5 WHERE input_id=9651051");
+        db.update("""
+            UPDATE t_review_period SET revision=4,rule_version='3',source_watermarks=JSON_OBJECT(
+              'cutoff','2025-05-31','inputDigest','new','coverage',JSON_OBJECT(),'batches',JSON_ARRAY(),
+              'ruleVersion','3','oaNodePolicy','008','oaNodePolicyFromRevision','4') WHERE month='2025-05-01'
+            """);
+        db.update("""
+            INSERT INTO t_review_sheet(id,month,user_id,role_id,revision,rule_version,state)
+            VALUES(9651098,'2025-05-01',9651002,-102,4,'3','PENDING')
+            """);
+        db.update("""
+            INSERT INTO t_review_input(month,revision,source_type,source_key,state,overdue_days)
+            VALUES('2025-05-01',4,'SER01','before-policy','EXCLUDED',0)
+            """);
+        var history=HISTORY.replace("revision=3","revision=4")+"SUPPORT";
+        var row=read(history+"&changeId=9651051").at("/items/0");
+        assertThat(row.required("overdueDays").asInt()).isEqualTo(2);
+        assertThat(row.required("toRevision").asText()).isEqualTo("3");
+        assertThat(row.at("/afterValue/effectiveDeduction").decimalValue()).isEqualByComparingTo("0.5");
+        assertThat(read(history+"&sourceType=SER01&sourceKey=before-policy").at("/items/0")).isEqualTo(row);
+        reject(history+"&inputId=9651051",404);
+        String basis=history.replace("/history?","/history/basis?")+"&changeId=9651051&evidenceRevision=";
+        var original=read(basis+"3");
+        assertThat(original.required("nodePolicy").asText()).isEqualTo("LEGACY");
+        assertThat(original.required("originalDeduction").asDouble()).isEqualTo(1.0);
+        assertThat(original.required("fixedDeduction").asDouble()).isEqualTo(0.5);
+        assertThat(original.required("effectiveDeduction").asDouble()).isEqualTo(0.5);
+        reject(basis+"4",404);
+        db.update("INSERT INTO t_review_owner SELECT id,9651002 FROM t_review_input WHERE revision=4");
+        var excluded=read(basis+"4");
+        assertThat(excluded.required("nodePolicy").asText()).isEqualTo("008");
+        assertThat(excluded.required("state").asText()).isEqualTo("EXCLUDED");
+        assertThat(excluded.required("originalDeduction").asDouble()).isZero();
+        assertThat(excluded.required("effectiveDeduction").asDouble()).isZero();
+        assertThat(excluded.path("fixedDeduction").isNull()).isTrue();
+        // A later full collection has a different node and deadline. Neither published basis may follow it.
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,workflow_type,started_by,config_snapshot,status,stage,started_at,finished_at)
+            VALUES(9651088,'SER01',9651001,'{}','SUCCEEDED','DONE','2025-06-01','2025-06-01')
+            """);
+        db.update("""
+            INSERT INTO t_oa_field_batch(workflow_type,run_id,support_run_id,origin,dispatch_at,received_at)
+            VALUES('SER01',9651088,9651088,'INITIAL','2025-06-01','2025-06-01')
+            """);
+        db.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,plan_on,digest,quality,owner_ids)
+            VALUES('SER01','before-policy',9651090,9651088,'2025-06-01','05D工程师处理（图书）','2025-05-01',
+                'later-009','WORKING','[9651002]')
+            """);
+        db.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=9651088");
+        assertThat(read(basis+"3")).isEqualTo(original);
+        assertThat(read(basis+"4")).isEqualTo(excluded);
+        assertThat(read(history+"&changeId=9651051").at("/items/0")).isEqualTo(row);
+        authenticate(LEAD);
+        reject(history+"&changeId=9651051",404);
+        reject(basis+"3",404);
+    }
+
     @Test void partiallyVisibleSupportRequiresTheOriginalObjectAtReadTime() throws Exception {
         db.update("""
             INSERT INTO t_presales_support(id,support_no,title,status,proposed_by,proposed_on,requirement_html,create_time,update_time)
@@ -39,11 +106,14 @@ class ReviewAdjustmentHistoryContractTest extends ReviewAdjustmentEventFixture {
         assertThat(read(row).path("description").asText()).isEqualTo("部分权限核定");
         assertThat(read(row).at("/afterValue/score").isNull()).isTrue();
         assertThat(read(history).at("/items/0/afterValue/bonus").isNull()).isTrue();
+        var basis=history.replace("/history?","/history/basis?")+"&evidenceRevision=3";
+        assertThat(read(basis).has("total")).isFalse();
         reject(DETAIL+"SUPPORT&sourceType=BSCM04&sourceKey=A001",404);
         db.update("UPDATE t_presales_support SET proposed_by=9651004 WHERE id=9651081");
         assertThat(read(list).at("/page/total").asInt()).isZero();
         reject(row,404);
         reject(history,404);
+        reject(basis,404);
         assertThat(read(HISTORY+"SUPPORT").path("total").asInt()).isZero();
     }
 

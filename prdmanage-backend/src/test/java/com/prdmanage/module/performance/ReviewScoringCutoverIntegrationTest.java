@@ -14,6 +14,7 @@ import org.springframework.context.annotation.Primary;
 
 import java.time.LocalDate;
 import java.util.Map;
+import java.util.List;
 import static org.assertj.core.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -37,6 +38,35 @@ class ReviewScoringCutoverIntegrationTest extends ReviewAdjustmentFixture {
     @Autowired ReviewFreezeService freeze;
     @Autowired ReviewRefreshMapper attempts;
     static final LocalDate MAY=MONTH.minusMonths(1);
+
+    @ParameterizedTest @ValueSource(strings={"1","2","1E","2E","3"})
+    void oldWatermarksKeepTheirOwnPolicy(String rule) {
+        var old = new ReviewPeriodMapper.Period(MAY,"READY",MAY.plusDays(30),rule,
+                "{\"cutoff\":\"2025-05-31\",\"batches\":[],\"coverage\":{},\"inputDigest\":\"old\"}",35,40);
+        assertThat(ReviewEvaluationContext.uses008(old,35)).isFalse();
+        assertThat(old.sourceWatermarks()).doesNotContain("oaNodePolicy");
+    }
+
+    @Test void policyIsBoundToRevisionNotThePublicRuleNumber() {
+        var empty=new ReviewPeriodMapper.Period(MAY,"PENDING",MAY,"3","{}",0,0);
+        assertThat(ReviewEvaluationContext.uses008(empty,0)).isFalse();
+        for(String pair:List.of("\"008\":\"36\"","\"008\":\"0\"","\"008\":36","\"008\":\"038\"",
+                "\"008\":\"38\"","\"999\":\"36\"","\"008\":null","null:\"36\"")) {
+            var values=pair.split(":");
+            var marks=json.createObjectNode().put("cutoff","2025-05-31").put("inputDigest","sample");
+            marks.putArray("batches"); marks.putObject("coverage"); marks.put("ruleVersion","3");
+            if (!values[0].equals("null")) marks.put("oaNodePolicy",values[0].replace("\"",""));
+            if (values[1].equals("36")) marks.put("oaNodePolicyFromRevision",36);
+            else if (!values[1].equals("null")) marks.put("oaNodePolicyFromRevision",values[1].replace("\"",""));
+            var p=new ReviewPeriodMapper.Period(MAY,"READY",MAY.plusDays(30),"3",marks.toString(),37,52);
+            if (pair.equals("\"008\":\"36\"")) {
+                assertThat(ReviewEvaluationContext.uses008(p,35)).isFalse();
+                assertThat(ReviewEvaluationContext.uses008(p,36)).isTrue();
+                assertThat(ReviewEvaluationContext.uses008(p,37)).isTrue();
+            } else assertThatThrownBy(()->ReviewEvaluationContext.uses008(p,37))
+                    .isInstanceOf(com.prdmanage.common.ApiException.class);
+        }
+    }
 
     @Test void historicalRecalculationRequiresSeparateActorAndMonthApproval() throws Exception {
         monthly.calculate(ADMIN,OLD,Map.of("requestId","initial"));
@@ -212,8 +242,161 @@ class ReviewScoringCutoverIntegrationTest extends ReviewAdjustmentFixture {
         } finally { clock.today=MONTH.plusDays(29); }
     }
 
-    @Test void signedVersionDoesNotUpgrade() {
+    @ParameterizedTest @ValueSource(strings={"1","2","3"})
+    void defaultActiveMonthUsesLatestWithNoScoringRegistration(String cutRule) throws Exception {
+        db.update("UPDATE t_review_cutover SET rule_version=?,scoring_from_month=NULL WHERE id=1",cutRule);
         assertThat(refresh.check()).isTrue();
+        var first=periods.find(MONTH).orElseThrow();
+        assertThat(first.ruleVersion()).isEqualTo("3");
+        assertThat(ReviewEvaluationContext.uses008(first,1)).isTrue();
+        assertThat(periods.cutover().scoringFromMonth()).isNull();
+        assertThat(refresh.check()).isFalse();
+        var automatic=lines(MONTH,1);
+        monthly.calculate(ADMIN,MONTH,Map.of("requestId","manual-008","revision","1"));
+        var second=periods.find(MONTH).orElseThrow();
+        assertThat(lines(MONTH,2)).isEqualTo(automatic);
+        assertThat(json.readTree(second.sourceWatermarks()).required("oaNodePolicyFromRevision").textValue()).isEqualTo("1");
+        assertThat(refresh.check()).isFalse();
+        assertThat(periods.find(MONTH).orElseThrow()).isEqualTo(second);
+    }
+
+    private static final String JUNE=BASE.replace("2025-05","2025-06");
+    private String setAmount(int revision,int amount) throws Exception {
+        var period=periods.find(MONTH).orElseThrow();
+        var input=db.queryForObject("SELECT id FROM t_review_input WHERE month=? AND revision=? AND source_key='trace'",
+                String.class,MONTH,revision);
+        var body=json.createObjectNode().put("userId","9651002").put("requestId","set-"+revision)
+                .put("indicator","SUPPORT").put("operation","SET").put("description","核定样本")
+                .put("revision",""+revision).put("periodVersion",""+period.version()).put("version","0")
+                .put("inputId",input).put("fixedDeduction",amount);
+        var response=mvc.perform(post(JUNE+"/changes").contentType("application/json").content(body.toString()))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        return json.readTree(response.getContentAsByteArray()).required("data").required("changeId").asText();
+    }
+
+    @Autowired org.springframework.context.ApplicationContext parent;
+
+    private org.springframework.web.context.support.AnnotationConfigWebApplicationContext restart() throws Exception {
+        var child=new org.springframework.web.context.support.AnnotationConfigWebApplicationContext();
+        child.setParent(parent);
+        child.setServletContext(new org.springframework.mock.web.MockServletContext());
+        org.springframework.test.context.support.TestPropertySourceUtils.addInlinedPropertiesToEnvironment(child,
+                "prdmanage.normal-web=true","prdmanage.review.scoring-from=2099-01");
+        child.register(ReviewPeriodService.class,MonthlyReviewService.class,ReviewRefreshService.class,
+                Class.forName(ReviewPeriodService.class.getPackageName()+".ReviewExpectedMonthInitializer"));
+        child.refresh();
+        assertThat(child.containsLocalBean("reviewExpectedMonthInitializer")).isTrue();
+        assertThat(child.getEnvironment().getProperty("prdmanage.review.scoring-from")).isEqualTo("2099-01");
+        return child;
+    }
+
+    @ParameterizedTest @ValueSource(booleans={true,false})
+    void legacyPropertyDoesNotOverrideOfficialMonthOnRestart(boolean registered) throws Exception {
+        db.update("UPDATE t_review_cutover SET scoring_from_month=?,expected_from_month=? WHERE id=1",
+                registered?MAY:null,MAY);
+        var cut=periods.cutover();
+        db.update("UPDATE t_review_sheet SET total=81.5 WHERE month=? AND user_id=9651002",MAY);
+        var previous=periods.find(MAY);
+        String audit="SELECT COUNT(*) FROM t_operation_log WHERE target_type='REVIEW_CUTOVER'";
+        var count=db.queryForObject(audit,Integer.class);
+        try (var first=restart()) {
+            var background=first.getBean(ReviewRefreshService.class);
+            assertThat(background.check()).isTrue();
+            var automatic=periods.find(MONTH).orElseThrow();
+            assertThat(automatic.ruleVersion()).isEqualTo("3");
+            assertThat(ReviewEvaluationContext.uses008(automatic,1)).isTrue();
+            first.getBean(MonthlyReviewService.class).calculate(ADMIN,MONTH,Map.of("requestId","legacy-param","revision","1"));
+            var manual=periods.find(MONTH).orElseThrow();
+            assertThat(manual.ruleVersion()).isEqualTo("3");
+            assertThat(ReviewEvaluationContext.uses008(manual,2)).isTrue();
+            assertThat(lines(MONTH,2)).isEqualTo(lines(MONTH,1));
+        }
+        var published=periods.find(MONTH);
+        try (var second=restart()) {
+            assertThat(second.getBean(ReviewRefreshService.class).check()).isFalse();
+        }
+        assertThat(periods.find(MONTH)).isEqualTo(published);
+        assertThat(periods.cutover()).isEqualTo(cut);
+        assertThat(db.queryForObject(audit,Integer.class)).isEqualTo(count);
+        assertThat(periods.find(MAY)).isEqualTo(previous);
+        assertThat(db.queryForObject("SELECT total FROM t_review_sheet WHERE month=? AND user_id=9651002",
+                java.math.BigDecimal.class,MAY)).isEqualByComparingTo("81.5");
+    }
+
+    @Test void sameDaySameRuleChangesNodePolicyOnceAndPreservesPreviousBasis() throws Exception {
+        db.update("UPDATE t_review_cutover SET scoring_from_month=? WHERE id=1",MONTH);
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at)
+            VALUES(9651020,9651001,'{}','SUCCEEDED','DONE','2025-06-05','2025-06-05')
+            """);
+        db.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,plan_on,
+                 completed_at,completion_field,digest,quality,owner_ids,expected_state)
+            VALUES('SER01','trace',9651041,9651020,'2025-06-05','06任务关闭','2025-06-01',
+                '2025-06-04','TJRQ05D','trace','DONE','[9651002]','VALUE')
+            """);
+        db.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=9651020");
+        assertThat(refresh.check()).isTrue();
+        for (String table:List.of("period","sheet","input"))
+            db.update("UPDATE t_review_"+table+" SET revision=34 WHERE month=?",MONTH);
+        db.update("UPDATE t_review_refresh SET published_revision=34 WHERE month=?",MONTH);
+        var first=setAmount(34,1);
+        // Emulate the old release's watermark only. Keep the actual adjustment and snapshots.
+        db.update("""
+            UPDATE t_review_period SET source_watermarks=JSON_REMOVE(source_watermarks,
+                '$.oaNodePolicy','$.oaNodePolicyFromRevision') WHERE month=?
+            """,MONTH);
+        var before=lines(MONTH,35);
+        assertThat(read("/api/performance/reviews/2025-06/refresh-status").at("/live/state").asText()).isEqualTo("WAITING");
+        assertThat(refresh.check()).isTrue();
+        assertThat(refresh.check()).isFalse();
+        assertThat(periods.find(MONTH).orElseThrow().revision()).isEqualTo(36);
+        setAmount(36,0);
+        var current=periods.find(MONTH).orElseThrow();
+        assertThat(ReviewEvaluationContext.uses008(current,35)).isFalse();
+        assertThat(ReviewEvaluationContext.uses008(current,36)).isTrue();
+        assertThat(ReviewEvaluationContext.uses008(current,37)).isTrue();
+        assertThat(json.readTree(current.sourceWatermarks()).required("oaNodePolicyFromRevision").asText()).isEqualTo("36");
+        String url=JUNE+"/history/basis?revision=37&userId=9651002&indicator=SUPPORT&changeId="+first+"&evidenceRevision=";
+        for(int rev:List.of(35,36,37)) {
+            var row=read(url+rev);
+            assertThat(row.required("inputId").asText()).isEqualTo(db.queryForObject(
+                    "SELECT id FROM t_review_input WHERE month=? AND revision=? AND source_key='trace'",String.class,MONTH,rev));
+            assertThat(row.required("nodeName").asText()).isEqualTo("06任务关闭");
+            assertThat(row.required("plannedOn").asText()).isEqualTo("2025-06-01");
+            assertThat(row.required("completedOn").asText()).isEqualTo("2025-06-04");
+            assertThat(row.required("originalDeduction").decimalValue()).isEqualByComparingTo("1.5");
+            for (String key:List.of("effectiveDeduction","fixedDeduction"))
+                assertThat(row.required(key).decimalValue()).isEqualByComparingTo(rev==37?"0":"1");
+            assertThat(row.required("nodePolicy").asText()).isEqualTo(rev==35?"LEGACY":"008");
+        }
+        reject(url.replace("revision=37","revision=36")+"35",409);
+        reject(url+"38",404);
+        assertThat(db.queryForList("SELECT to_revision FROM t_review_adjustment_change ORDER BY to_revision",
+                Integer.class)).containsExactly(35,37);
+        assertThat(periods.find(MONTH).orElseThrow()).isEqualTo(current);
+        assertThat(lines(MONTH,35)).isEqualTo(before);
+        assertThat(refresh.check()).isFalse();
+    }
+
+    @Test void invalidNodeBoundaryCannotPublishOrSilentlyFallBack() {
+        assertThat(refresh.check()).isTrue();
+        db.update("UPDATE t_review_period SET source_watermarks=JSON_SET(source_watermarks,'$.oaNodePolicy','999') WHERE month=?",MONTH);
+        var before=periods.find(MONTH).orElseThrow();
+        assertThatThrownBy(()->monthly.calculate(ADMIN,MONTH,Map.of("requestId","unknown-node","revision","1")))
+            .isInstanceOf(com.prdmanage.common.ApiException.class);
+        assertThat(refresh.check()).isFalse();
+        assertThat(attempts.find(MONTH).state()).isEqualTo("FAILED");
+        assertThat(periods.find(MONTH).orElseThrow()).isEqualTo(before);
+    }
+
+    @Test void signedVersionDoesNotUpgrade() {
+        db.update("UPDATE t_review_cutover SET scoring_from_month=? WHERE id=1",MONTH);
+        assertThat(refresh.check()).isTrue();
+        db.update("""
+            UPDATE t_review_period SET source_watermarks=JSON_REMOVE(source_watermarks,
+                '$.oaNodePolicy','$.oaNodePolicyFromRevision') WHERE month=?
+            """,MONTH);
         var original=periods.find(MONTH).orElseThrow();
         db.update("UPDATE t_review_sheet SET self_confirmation='已签' WHERE month=?",MONTH);
         db.update("UPDATE t_review_cutover SET scoring_from_month=? WHERE id=1",MONTH);

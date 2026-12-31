@@ -7,9 +7,10 @@ final class ReviewOverdueRules {
     private ReviewOverdueRules() {}
 
     static int days(LocalDate planned, LocalDate completed, LocalDate cutoff) {
+        if (planned==null || !planned.isBefore(cutoff)) return 0;
         LocalDate end = completed == null || completed.isAfter(cutoff) ? cutoff : completed;
-        LocalDate from = cutoff.withDayOfMonth(1);
-        if (planned.isBefore(from)) return (int) ChronoUnit.DAYS.between(from, end) + 1;
-        return (int) Math.max(0, ChronoUnit.DAYS.between(planned, end));
+        LocalDate start = cutoff.withDayOfMonth(1);
+        if (!planned.isBefore(start)) start=planned.plusDays(1);
+        return end.isBefore(start) ? 0 : (int) ChronoUnit.DAYS.between(start,end)+1;
     }
 }

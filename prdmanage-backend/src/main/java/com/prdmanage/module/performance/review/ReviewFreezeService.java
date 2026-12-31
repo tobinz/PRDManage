@@ -41,7 +41,7 @@ public class ReviewFreezeService {
                 throw ReviewErrors.recalculate("规则已变化");
             if (!rules.useValidSupport() && !input.load(period.cutoffDate(),rules).complete())
                 throw ReviewErrors.conflict("来源覆盖不完整");
-            input.verify(period.cutoffDate(),period.sourceWatermarks(),rules);
+            input.verify(period.cutoffDate(),period.sourceWatermarks(),ReviewEvaluationContext.target(period,rules,false));
             int expected=db.members(m);
             int updated=db.freezeSheets(m,period.revision());
             if (updated==0 || updated!=expected) throw ReviewErrors.conflict("人员范围或月表状态不完整");

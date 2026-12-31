@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.prdmanage.common.OaExpectedDate;
 import com.prdmanage.module.integration.OaCustomerNames;
+import com.prdmanage.module.integration.OaFieldRow;
 import com.prdmanage.module.issue.OaIssueText;
 import com.prdmanage.module.issue.OaIssueTitle;
 import com.prdmanage.module.issue.OaWorkflowClient;
@@ -64,19 +65,22 @@ final class OaPresalesBatch {
         for (JsonNode input : rows) {
             token.check();
             var row = JsonNodeFactory.instance.objectNode();
-            // Retain both spellings when a single row carries conflicting case variants.
-            int expectedKeys = 0;
-            var names = input.fieldNames();
-            while (names.hasNext()) if ("YUJWCRQ".equalsIgnoreCase(names.next())) expectedKeys++;
-            boolean multiple = expectedKeys > 1;
+            // Preserve original spellings for the restricted failure row as well as date and node evidence.
+            var seen = new java.util.HashSet<String>();
+            var variants = new java.util.HashSet<String>();
+            input.fieldNames().forEachRemaining(name -> {
+                String key = name.toUpperCase(java.util.Locale.ROOT);
+                if (!seen.add(key)) variants.add(key);
+            });
             input.fields().forEachRemaining(entry -> {
                 String key = entry.getKey().toUpperCase(java.util.Locale.ROOT);
                 if (fields(workflow).contains(key) || workflow == PresalesTypes.Workflow.SER01
                         && List.of("NODENAME", "TJRQ05", "TJRQ05D").contains(key)) {
-                    row.set(multiple && "YUJWCRQ".equals(key) ? entry.getKey() : key, entry.getValue());
+                    boolean variant = variants.contains(key);
+                    row.set(variant ? entry.getKey() : key, entry.getValue());
                 }
             });
-            String danh = EDGE_SPACE.matcher(row.path("DANH").asText("")).replaceAll("");
+            String danh = variants.contains("DANH") ? "" : EDGE_SPACE.matcher(row.path("DANH").asText("")).replaceAll("");
             Item item = validDanh(danh) ? unique.get(danh) : null;
             if (item == null) {
                 item = new Item(workflow, danh, new ArrayList<>(), JsonNodeFactory.instance.arrayNode());
@@ -127,6 +131,10 @@ final class OaPresalesBatch {
     }
 
     record Item(PresalesTypes.Workflow workflow, String danh, List<Integer> numbers, ArrayNode rows) {
+        List<OaFieldRow.Line> lines(OaWorkflowClient.Token token) {
+            return token.lines(numbers);
+        }
+
         boolean legacy() { return workflow == PresalesTypes.Workflow.SER01; }
 
         boolean serviceDate() {

@@ -1,5 +1,6 @@
 package com.prdmanage.module.issue;
 
+import com.prdmanage.module.integration.OaFieldInitialization;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.module.system.OperationAudit;
 import jakarta.annotation.PostConstruct;
@@ -21,7 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
-class OaSyncRunService {
+class OaSyncRunService implements OaFieldInitialization.Runner {
     private final com.prdmanage.module.performance.review.ReviewCoverageReconciler reviewCoverage;
     record Started(long runId, boolean reused) {}
 
@@ -56,7 +57,24 @@ class OaSyncRunService {
 
     @PostConstruct
     void recover() {
-        runs.recover();
+        tx.executeWithoutResult(status -> runs.recover(reviewCoverage));
+    }
+
+    @Override
+    public boolean supports(String flow) {
+        return "BSCM04".equals(flow);
+    }
+
+    @Override
+    public synchronized boolean initialize(CurrentUser actor, String type, OaFieldInitialization.Attempt attempt) {
+        settings.requireManager(actor);
+        return attempt.accept(() -> {
+            if (active != null || runs.activeIssue()) return null;
+            var config = settings.validatedForInitialization();
+            long id = runs.create(actor.id(), config, "INITIAL");
+            var task = new Active(id, actor, config);
+            return new OaFieldInitialization.Launch(id, () -> submit(task));
+        });
     }
 
     synchronized Started start(CurrentUser actor, String overrideStartDate) {
@@ -72,18 +90,23 @@ class OaSyncRunService {
         if (active != null) return new Started(active.id, true);
         Active task = tx.execute(status -> {
             var config = round==null ? settings.validatedForRun(overrideStartDate) : snapshot;
-            long id = runs.create(actor.id(), config);
+            long id = round == null ? runs.create(actor.id(), config)
+                    : runs.create(actor.id(), config, "SCHEDULED");
             if (round!=null) runs.bind(round,"BSCM04",id,actor.id());
             audit.record(actor.id(), "OA_SYNC_RUN", id, round==null?"START":"SCHEDULED");
             return new Active(id, actor, config);
         });
+        submit(task);
+        return new Started(task.id, false);
+    }
+
+    private void submit(Active task) {
         active = task;
         try {
             task.future = executor.submit(() -> execute(task));
         } catch (RejectedExecutionException e) {
             complete(task, "同步任务未能调度");
         }
-        return new Started(task.id, false);
     }
 
     synchronized OaSyncRunMapper.Snapshot cancel(long id, CurrentUser actor) {
@@ -120,6 +143,7 @@ class OaSyncRunService {
                 task.token.check();
                 task.claimed = true;
                 runs.fetching(task.id);
+                task.token.bind(runs.batches(), task.id);
             }
             var rows = client.fetch(task.settings, task.token);
             var items = applier.group(rows, task.token);

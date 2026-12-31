@@ -18,6 +18,20 @@ import static org.assertj.core.api.Assertions.*;
 @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="PRD_PERFORMANCE_IT",matches="true")
 @DirtiesContext
 class ReviewLiveContractTest extends ReviewAdjustmentFixture {
+    @Test void readingWithPolicyParametersCannotSwitchOrPublish() throws Exception {
+        String path="/api/performance/reviews/2025-05/users/"+MEMBER+"?revision=3";
+        var before=read(path);
+        var after=read(path+"&oaNodePolicy=008&ruleVersion=3&oaNodePolicyFromRevision=1");
+        assertThat(after.required("revision").isTextual()).isTrue();
+        assertThat(after.required("periodVersion").isTextual()).isTrue();
+        assertThat(after.required("ruleVersion").asText()).isEqualTo("1");
+        assertThat(after.path("total")).isEqualTo(before.path("total"));
+        assertThat(after.has("oaNodePolicy")).isFalse();
+        db.update("UPDATE t_review_sheet SET total=NULL WHERE id=?",MEMBER);
+        assertThat(read(path).path("total").isNull()).isTrue();
+        assertThat(db.queryForObject("SELECT revision FROM t_review_period WHERE month='2025-05-01'",Long.class)).isEqualTo(3L);
+        reject(path.replace("revision=3","revision=2"),409);
+    }
     @Test void rolePendingStaysVisibleAcrossMonthBoundaryAndClearsEvenWithoutNewRevision() throws Exception {
         String root="/api/performance/reviews";
         String prefix=root+"/2025-05";
@@ -60,15 +74,20 @@ class ReviewLiveContractTest extends ReviewAdjustmentFixture {
     }
 
     @Test void currentMonthPreservesPublishedResultsDuringFailedAndBlockedRoleRefreshes() throws Exception {
-        db.update("INSERT INTO t_review_period(month,cutoff_date,revision,rule_version) VALUES('2025-06-01','2025-06-30',1,'1')");
+        db.update("""
+            INSERT INTO t_review_period(month,cutoff_date,revision,rule_version,source_watermarks)
+            VALUES('2025-06-01','2025-06-30',1,'3',JSON_OBJECT('cutoff','2025-06-30','ruleVersion','3',
+                'coverage',JSON_OBJECT(),'batches',JSON_ARRAY(),'inputDigest','fixture',
+                'oaNodePolicy','008','oaNodePolicyFromRevision','1'))
+            """);
         db.update("""
             INSERT INTO t_review_member(month,user_id,role_id,department_id,display_name,scope_kind)
             SELECT '2025-06-01',user_id,role_id,department_id,display_name,scope_kind FROM t_review_member
             WHERE month='2025-05-01' AND user_id=9651002
             """);
         db.update("""
-            INSERT INTO t_review_sheet(id,month,user_id,role_id,revision,state)
-            VALUES(9651099,'2025-06-01',9651002,-102,1,'PENDING')
+            INSERT INTO t_review_sheet(id,month,user_id,role_id,revision,state,rule_version)
+            VALUES(9651099,'2025-06-01',9651002,-102,1,'PENDING','3')
             """);
         db.update("""
             INSERT INTO t_review_line(sheet_id,indicator,ordinal,category,title,status)

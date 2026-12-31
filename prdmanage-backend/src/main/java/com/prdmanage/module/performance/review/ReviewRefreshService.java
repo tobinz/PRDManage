@@ -83,7 +83,7 @@ public class ReviewRefreshService {
         var a=work.attempt();
         ReviewRefreshInputs.Comparison comparison=null;
         try {
-            comparison=inputs.compare(a,work.period());
+            comparison=inputs.compare(a,work.period(),policy.useLatest(a.month()));
             if (expired(a,work.period())) return discard(a);
             if (comparison.unchanged()) {
                 acknowledge(work,comparison);
@@ -95,7 +95,7 @@ public class ReviewRefreshService {
                 tx.executeWithoutResult(status->attempts.finish(a,"BLOCKED",blockedReason,0,false));
                 return false;
             }
-            monthly.publishCurrent(a);
+            monthly.publishCurrent(a,comparison);
             failures=0;
             blocked=null;
             return true;
@@ -116,14 +116,13 @@ public class ReviewRefreshService {
     private void acknowledge(Work work,ReviewRefreshInputs.Comparison comparison) {
         var a=work.attempt();
         tx.executeWithoutResult(status->{
-            // Even if two transfers cancel out, acknowledging them reopens protected actions.
-            if (attempts.rolePending(a.month())) {
-                var cut=periods.lockCutover();
-                var p=periods.lock(a.month()).orElseThrow(ReviewInputService.Changed::new);
-                if (!cut.active() || p.version()!=work.period().version() || "FROZEN".equals(p.state())
-                        || !attempts.running(a)) throw new ReviewInputService.Changed();
-                inputs.verifyUnchanged(a.month(),comparison);
-            }
+            var cut=periods.lockCutover();
+            var p=periods.lock(a.month()).orElseThrow(ReviewInputService.Changed::new);
+            if (!ReviewEvaluationContext.activeMonth(cut,a.month(),dates.current())
+                    || p.version()!=work.period().version() || p.revision()!=work.period().revision()
+                    || "FROZEN".equals(p.state()) || !attempts.running(a))
+                throw new ReviewInputService.Changed();
+            inputs.verifyUnchanged(a.month(),comparison);
             if (!a.cutoff().equals(dates.clock().businessDate()) || !attempts.unchanged(a))
                 throw new ReviewInputService.Changed();
         });

@@ -1,5 +1,6 @@
 package com.prdmanage.module.presales;
 
+import com.prdmanage.module.integration.OaFieldInitialization;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.common.CurrentUser;
@@ -30,7 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
-class OaPresalesSyncRunService {
+class OaPresalesSyncRunService implements OaFieldInitialization.Runner {
     @org.springframework.beans.factory.annotation.Autowired
     private com.prdmanage.module.performance.review.ReviewCoverageReconciler reviewCoverage;
     record Started(long runId, boolean reused) {}
@@ -65,7 +66,25 @@ class OaPresalesSyncRunService {
 
     @PostConstruct
     void recover() {
-        runs.recover();
+        tx.executeWithoutResult(status -> runs.recover(reviewCoverage));
+    }
+
+    @Override
+    public boolean supports(String flow) {
+        return !"BSCM04".equals(flow);
+    }
+
+    @Override
+    public synchronized boolean initialize(CurrentUser actor, String type, OaFieldInitialization.Attempt attempt) {
+        var flow = Workflow.valueOf(type);
+        flushFinished(flow);
+        return attempt.accept(() -> {
+            if (slots.containsKey(flow) || runs.activeSupportId(type) != null) return null;
+            var config = settings.validatedForInitialization(flow);
+            long id = runs.createSupport(actor.id(), config, "INITIAL");
+            var task = new Active(id, actor, config);
+            return new OaFieldInitialization.Launch(id, () -> submit(flow, task));
+        });
     }
 
     synchronized Started start(CurrentUser actor, Workflow flow, Mode mode, String overrideStartDate) {
@@ -85,19 +104,23 @@ class OaPresalesSyncRunService {
             var config = round==null ? settings.validatedForRun(flow, mode, overrideStartDate) : snapshot;
             Long existing = runs.activeSupportId(flow.name());
             if (existing != null) return new Active(existing, actor, null);
-            long id = runs.createSupport(actor.id(), config);
+            long id = runs.createSupport(actor.id(), config, round == null ? "MANUAL" : "SCHEDULED");
             if (round!=null) runs.bind(round,flow.name(),id,actor.id());
             audit.record(actor.id(), "PRESALES_OA_SYNC_RUN", id, round==null?"START":"SCHEDULED");
             return new Active(id, actor, config);
         });
         if (task.settings == null) return new Started(task.id, true);
+        submit(flow, task);
+        return new Started(task.id, false);
+    }
+
+    private void submit(Workflow flow, Active task) {
         slots.put(flow, task);
         try {
             task.future = executor.submit(() -> execute(task));
         } catch (RejectedExecutionException e) {
             complete(task, "同步任务未能调度");
         }
-        return new Started(task.id, false);
     }
 
     synchronized OaSyncRunMapper.Snapshot cancel(long id, CurrentUser actor, Workflow flow) {
@@ -108,7 +131,7 @@ class OaPresalesSyncRunService {
         tx.executeWithoutResult(status -> {
             audit.record(actor.id(), "PRESALES_OA_SYNC_RUN", id, "CANCEL");
             if (task.claimed) runs.stopping(id, reason);
-            else runs.finish(id, reason);
+            else if (runs.finish(id, reason)) reviewCoverage.finished(flow.name(), id);
         });
         task.stopping = true;
         task.token.cancel();
@@ -138,6 +161,7 @@ class OaPresalesSyncRunService {
                 if (slots.get(task.flow()) != task) return;
                 task.token.check();
                 task.claimed = true;
+                task.token.bind(runs.batches(), task.id);
                 runs.fetching(task.id);
             }
             var rows = client.fetch(task.settings, task.token);

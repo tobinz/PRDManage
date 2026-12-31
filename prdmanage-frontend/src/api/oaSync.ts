@@ -1,5 +1,6 @@
 import { operationsBase } from './issue'
-import type { SupportWorkflow } from './supportTypes'
+import type { SupportTab, SupportWorkflow } from './supportTypes'
+import type { Page } from './system'
 import { http, request } from '../utils/http'
 import type { EntityId, EntityVersion } from '../utils/decimalString'
 
@@ -58,7 +59,87 @@ export interface PresalesOaSource extends Omit<OaSource, 'pendingReasons'> {
   pendingReasons: PresalesOaReason[]
 }
 
+export interface OaFieldBatch {
+  workflowType: SupportTab
+  runId: EntityId
+  origin: 'INITIAL' | 'MANUAL' | 'SCHEDULED'
+  requestDate: string | null
+  dateProvided: boolean
+  status: 'SUCCEEDED' | 'PARTIAL_FAILED' | 'FAILED'
+  finishedAt: string
+  rowCount: number
+}
+export interface OaFieldValue {
+  kind: 'MISSING' | 'NULL' | 'STRING' | 'NUMBER' | 'BOOLEAN' | 'OBJECT' | 'ARRAY' | 'CONFLICT'
+  value: string | null
+}
+export interface OaFieldVariant extends OaFieldValue {
+  originalKey: string
+  occurrenceNo: number
+}
+export interface OaField extends OaFieldValue {
+  key: string
+  label: string
+  variants: OaFieldVariant[]
+}
+export interface OaFieldRow {
+  sourceLine: number
+  detailNo: number
+  fields: OaField[]
+}
+export interface OaNodeCheck {
+  cutoff: string
+  selectedRunId: EntityId | null
+  decision: 'NOT_SELECTED' | 'EXCLUDED' | 'PENDING' | 'CANDIDATE'
+  reasonCode: 'NO_SUCCESS' | 'OTHER_BATCH' | 'NODE_EXCLUDED' | 'NODE_MISSING' | 'NODE_CONFLICT' | 'NODE_ELIGIBLE'
+}
+export interface OaFieldBatches extends Page<OaFieldBatch> {
+  notice: string | null
+}
+export interface OaFieldRows extends Page<OaFieldRow> {
+  nodeCheck: OaNodeCheck | null
+}
+
+function sourceApi<T extends OaSource | PresalesOaSource>(base: string, workflowType?: SupportWorkflow) {
+  const path = (id: EntityId) => base + '/' + id + '/oa-source'
+  const params = workflowType ? { workflowType } : undefined
+  return {
+    source: (id: EntityId, signal?: AbortSignal) => request<T | null>({ url: path(id), params, signal }),
+    batches: (id: EntityId, pageNum: number, pageSize: number, signal?: AbortSignal) =>
+      request<OaFieldBatches>({ url: path(id) + '/batches', params: { ...params, pageNum, pageSize }, signal }),
+    rows: (id: EntityId, runId: EntityId, pageNum: number, pageSize: number, signal?: AbortSignal) =>
+      request<OaFieldRows>({ url: path(id) + '/batches/' + runId + '/rows', params: { ...params, pageNum, pageSize }, signal }),
+  }
+}
+export type OaSourceApi<T extends OaSource | PresalesOaSource> = ReturnType<typeof sourceApi<T>>
+
 export type SyncMode = 'DEFAULT' | 'INCREMENTAL' | 'FULL'
+
+export interface OaInitializationItem {
+  workflowType: SupportTab
+  version: EntityVersion
+  state: 'NEW' | 'RUNNING' | 'SUCCEEDED' | 'RETRYABLE'
+  runId: EntityId | null
+  runStatus: OaRun['status'] | null
+  reasonCode: 'BUSY' | 'CONFIG_INVALID' | 'PARTIAL_FAILED' | 'STOPPED' | 'INTERRUPTED' | 'FAILED' | null
+  requestDate: string | null
+  rawRowCount: number | null
+  capturedRowCount: number | null
+  totalCount: number | null
+  processedCount: number | null
+  failedCount: number | null
+}
+export interface OaInitializationProgress {
+  complete: boolean
+  items: OaInitializationItem[]
+}
+
+const initializationPath = '/oa-sync/field-initialization'
+export const oaInitializationApi = {
+  progress: (signal?: AbortSignal) => request<OaInitializationProgress>({ url: initializationPath, signal }),
+  start: (versions: Record<SupportTab, EntityVersion>, signal?: AbortSignal) =>
+    request<OaInitializationProgress>({ url: initializationPath, method: 'post', data: { versions }, signal }),
+}
 
 function syncApi<T extends PresalesOaSettings>(base: string, workflowType?: SupportWorkflow) {
   const params = workflowType ? { workflowType } : undefined
@@ -82,7 +163,7 @@ export function issueSyncFor(operations: boolean) {
   const base = operations ? operationsBase : '/issues'
   return {
     ...syncApi<OaSettings>('/oa-sync'),
-    source: (id: EntityId) => request<OaSource | null>({ url: base + '/' + id + '/oa-source' }),
+    ...sourceApi<OaSource>(base),
     acknowledge: (id: EntityId, contentHash: string) => request<OaSource>({
       url: base + '/' + id + '/oa-source/acknowledge', method: 'post', data: { contentHash },
     }),
@@ -98,7 +179,7 @@ export function supportSyncFor(workflowType: SupportWorkflow) {
   const params = { workflowType }
   return {
     ...syncApi<PresalesOaSettings>('/oa-sync/presales', workflowType),
-    source: (id: EntityId) => request<PresalesOaSource | null>({ params, url: '/presales-supports/' + id + '/oa-source' }),
+    ...sourceApi<PresalesOaSource>('/presales-supports', workflowType),
     acknowledge: (id: EntityId, contentHash: string) => request<PresalesOaSource>({
       params, url: '/presales-supports/' + id + '/oa-source/acknowledge', method: 'post', data: { contentHash },
     }),

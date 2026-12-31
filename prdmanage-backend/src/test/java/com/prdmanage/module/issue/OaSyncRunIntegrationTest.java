@@ -32,6 +32,8 @@ import java.util.Locale;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
@@ -51,6 +53,8 @@ class OaSyncRunIntegrationTest {
     private static final String MANUAL_EXPECTED = "2026-12-07";
     private static final String OLD_SYNC_TIME = "2026-11-20 01:02:03.123";
     private static final String HISTORICAL_DATES = "/issues/historical-dates";
+    private static final String INITIALIZATION = "/oa-sync/field-initialization";
+    private static final List<String> INIT_FLOWS = List.of("COM04", "SER01", "BSAL05", "BSCM04", "SER02");
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     private final String tag = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     private final String account = "OA" + tag.toUpperCase(java.util.Locale.ROOT);
@@ -60,6 +64,9 @@ class OaSyncRunIntegrationTest {
     private HttpServer fixture;
     private volatile List<Map<String, String>> rows = List.of();
     private final LinkedBlockingQueue<String> requestedDates = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<String> initialRequests = new LinkedBlockingQueue<>();
+    private volatile boolean initializationFixture;
+    private volatile CountDownLatch initialResponse;
     private Process app;
     private Thread outputReader;
     private String base;
@@ -67,7 +74,9 @@ class OaSyncRunIntegrationTest {
     private String trigger;
 
     @BeforeEach
-    void prepare() throws Exception {
+    void prepare(org.junit.jupiter.api.TestInfo info) throws Exception {
+        initializationFixture = info.getTestMethod().orElseThrow().getName()
+                .equals("oa009InitializesOnlyCurrentAuthorizedUnfinishedFlows");
         assertThat(System.getenv("PRD_DB_NAME")).as("隔离库名").isEqualTo("prdmanage_oa_it");
         assertThat(System.getenv("PRD_REDIS_PORT")).as("显式指定验收 Redis 端口").isNotBlank();
         String url = System.getenv().getOrDefault("PRD_JDBC_URL", "jdbc:mysql://127.0.0.1:"
@@ -89,9 +98,20 @@ class OaSyncRunIntegrationTest {
                 JsonNode input = JSON.readTree(exchange.getRequestBody());
                 String date = input.path("date").asText();
                 requestedDates.add(date);
+                String flow = input.path("wftype").asText();
+                boolean full = initializationFixture && !input.has("date") && INIT_FLOWS.contains(flow);
+                if (full) {
+                    initialRequests.add(flow);
+                    var gate = initialResponse;
+                    if (gate != null) {
+                        try { gate.await(12, TimeUnit.SECONDS); }
+                        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                    }
+                }
                 boolean valid = exchange.getRequestMethod().equals("POST")
-                        && "BSCM04".equals(input.path("wftype").asText()) && date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}");
-                byte[] payload = JSON.writeValueAsBytes(Map.of("code", valid ? "0" : "-1", "data", rows));
+                        && (full || "BSCM04".equals(flow) && date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));
+                byte[] payload = JSON.writeValueAsBytes(Map.of("code", valid ? "0" : "-1", "data",
+                        "BSCM04".equals(flow) ? rows : List.of()));
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, payload.length);
                 exchange.getResponseBody().write(payload);
@@ -114,6 +134,479 @@ class OaSyncRunIntegrationTest {
             if (db != null) {
                 try { removeTrigger(); } finally { db.close(); }
             }
+        }
+    }
+
+    @Test
+    void oa009InitializesOnlyCurrentAuthorizedUnfinishedFlows() throws Exception {
+        execute("CREATE TEMPORARY TABLE saved_progress AS SELECT * FROM t_oa_field_init");
+        execute("CREATE TEMPORARY TABLE saved_config AS SELECT * FROM t_presales_oa_sync_config");
+        try {
+            execute("UPDATE t_oa_field_init SET state='NEW',version=0,last_run_id=NULL,updated_by=NULL,"
+                    + "updated_at=NULL,reason_code=NULL");
+            execute("UPDATE t_presales_oa_sync_config SET enabled=(workflow_type<>'SER02'),start_date='2026-11-20',"
+                    + "endpoint_url='" + endpoint() + "',timeout_seconds=20,version=version+1");
+            var fresh = progress();
+            assertThat(fresh.path("complete").asBoolean(true)).isFalse();
+            assertThat(fresh.path("items")).hasSize(5);
+            for (int i = 0; i < INIT_FLOWS.size(); i++) {
+                var item = fresh.path("items").get(i);
+                assertThat(item.path("workflowType").textValue()).isEqualTo(INIT_FLOWS.get(i));
+                assertUnbound(item, "NEW", "0", null);
+            }
+            var first = versions(fresh);
+            verifyInitializationAccess(first);
+            var unknown = first.deepCopy();
+            ((ObjectNode) unknown.path("versions")).put("BUD04", "0");
+            var missing = first.deepCopy();
+            ((ObjectNode) missing.path("versions")).remove("COM04");
+            var negative = first.deepCopy();
+            ((ObjectNode) negative.path("versions")).put("SER01", "-1");
+            var numeric = first.deepCopy();
+            ((ObjectNode) numeric.path("versions")).put("SER02", 0);
+            for (var invalid : List.of(unknown, missing, negative, numeric, first.deepCopy().put("startDate","2026-11-18"),
+                    first.deepCopy().put("date","2026-11-18"), first.deepCopy().put("workflowType","SER02"),
+                    first.deepCopy().put("runId","1"), first.deepCopy().put("endpointUrl",endpoint()))) {
+                api("POST", INITIALIZATION, invalid, 422);
+            }
+            assertThat(progress()).isEqualTo(fresh);
+            assertThat(initialRequests).isEmpty();
+
+            rows = List.of(mappedRow("009H", "启用前日常增量", "核对馆"));
+            String daily = start(); // The child executor is still blocked.
+            initialResponse = new CountDownLatch(1);
+            var left = initialClick(first);
+            var right = initialClick(first);
+            try {
+                for (var click : List.of(left, right)) {
+                    var active = click.get(18, TimeUnit.SECONDS);
+                    assertUnbound(active.at("/items/3"), "RETRYABLE", "1", "BUSY");
+                    assertUnbound(active.at("/items/4"), "RETRYABLE", "1", "CONFIG_INVALID");
+                }
+            } finally { initialResponse.countDown(); }
+            var attempt = settled();
+            assertThat(initialRequests).containsExactlyInAnyOrder("COM04", "SER01", "BSAL05");
+            var second = versions(attempt);
+            var retry = api("POST", INITIALIZATION, second, 200);
+            assertUnbound(retry.at("/items/3"), "RETRYABLE", "2", "BUSY");
+            assertUnbound(retry.at("/items/4"), "RETRYABLE", "2", "CONFIG_INVALID");
+            Files.createFile(work.resolve("release"));
+            verifyDailyReceipt(daily, retry);
+            execute("UPDATE t_presales_oa_sync_config SET enabled=1,version=version+1 WHERE workflow_type='SER02'");
+            assertThat(api("POST", INITIALIZATION, first, 200)).isEqualTo(retry);
+            assertThat(api("POST", INITIALIZATION, second, 200)).isEqualTo(retry);
+            assertThat(initialRequests).hasSize(3);
+
+            // A stale BSCM04 entry does not invalidate the fresh SER02 version.
+            var mixed = versions(retry);
+            ((ObjectNode) mixed.path("versions")).put("BSCM04","1");
+            api("POST", INITIALIZATION, mixed, 202);
+            var four = settled();
+            assertThat(four.at("/items/4/version").textValue()).isEqualTo("4");
+            assertThat(four.at("/items/4/state").asText()).isEqualTo("SUCCEEDED");
+            assertUnbound(four.at("/items/3"), "RETRYABLE", "2", "BUSY");
+            assertThat(initialRequests).containsExactlyInAnyOrder("COM04","SER01","BSAL05","SER02");
+            rows = List.of(mappedRow("009J", "仅四类完成", "核对馆"));
+            verifyDailyReceipt(start(), four);
+            verifyInitializationAccess(versions(four));
+
+            initialResponse = new CountDownLatch(1);
+            try {
+                var active = api("POST", INITIALIZATION, versions(four), 202).at("/items/3");
+                assertThat(active.path("version").textValue()).isEqualTo("3");
+                assertThat(active.path("state").asText()).isEqualTo("RUNNING");
+                waitFor("initial request before cancel", () -> initialRequests.contains("BSCM04"));
+                cancel(active.path("runId").textValue());
+            } finally { initialResponse.countDown(); }
+            var stopped = settled();
+            var cancelled = stopped.at("/items/3");
+            assertThat(cancelled.path("state").asText()).isEqualTo("RETRYABLE");
+            assertThat(cancelled.path("version").textValue()).isEqualTo("4");
+            assertThat(cancelled.path("reasonCode").textValue()).isNotBlank();
+            assertThat(cancelled.path("rawRowCount").isNull()).isTrue();
+
+            killApp();
+            Files.delete(work.resolve("release"));
+            startApp(true);
+            assertThat(progress()).isEqualTo(stopped);
+            var queued = api("POST", INITIALIZATION, versions(stopped), 202).at("/items/3");
+            assertThat(queued.path("version").textValue()).isEqualTo("5");
+            assertThat(queued.path("runId")).isNotEqualTo(cancelled.path("runId"));
+            killApp();
+            startApp(false);
+            var recovered = settled();
+            var interrupted = recovered.at("/items/3");
+            assertThat(interrupted.path("state").asText()).isEqualTo("RETRYABLE");
+            assertThat(interrupted.path("version").textValue()).isEqualTo("6");
+            assertThat(interrupted.path("runId")).isEqualTo(queued.path("runId"));
+            assertThat(interrupted.path("reasonCode").textValue()).isNotBlank()
+                    .isNotEqualTo(cancelled.path("reasonCode").textValue());
+            rows = List.of(mappedRow("009K", "重启后的日常增量", "核对馆"));
+            verifyDailyReceipt(start(), recovered);
+
+            var same = mappedRow("009L", "初始批实收单", "核对馆");
+            rows = List.of(same, Map.of("XIANGXMS", "缺失单号"), same);
+            api("POST", INITIALIZATION, versions(recovered), 202);
+            var partial = settled();
+            var failed = partial.at("/items/3");
+            assertThat(failed.path("version").textValue()).isEqualTo("8");
+            assertThat(failed.path("runStatus").asText()).isEqualTo("PARTIAL_FAILED");
+            assertThat(failed.path("state").asText()).isEqualTo("RETRYABLE");
+            assertThat(failed.path("rawRowCount").asInt()).isEqualTo(3);
+            assertThat(failed.path("capturedRowCount").asInt()).isEqualTo(2);
+            assertThat(failed.path("failedCount").asInt()).isOne();
+
+            rows = List.of(same, same);
+            execute("UPDATE t_issue_oa_source SET mapping_version=1 WHERE issue_id=" + sourceIssue("009H"));
+            api("POST", INITIALIZATION, versions(partial), 202);
+            var complete = settled();
+            var last = complete.at("/items/3");
+            assertThat(complete.path("complete").asBoolean()).isTrue();
+            assertThat(last.path("version").textValue()).isEqualTo("10");
+            assertThat(last.path("runId")).isNotEqualTo(failed.path("runId"));
+            assertThat(last.path("requestDate").isNull()).isTrue();
+            for (String count : List.of("rawRowCount","capturedRowCount","totalCount","processedCount")) {
+                assertThat(last.path(count).asInt()).as(count).isEqualTo(2);
+            }
+            assertThat(last.path("failedCount").asInt(-1)).isZero();
+            assertThat(value("SELECT COUNT(*) FROM t_review_observation WHERE workflow_type='BSCM04' AND run_id="
+                    + last.path("runId").textValue())).isEqualTo("1");
+            for (int i : List.of(0, 1, 2, 4)) assertThat(complete.path("items").get(i)).isEqualTo(four.path("items").get(i));
+            assertThat(api("POST", INITIALIZATION, versions(complete), 200)).isEqualTo(complete);
+            assertThat(api("POST", INITIALIZATION, versions(partial), 200)).isEqualTo(complete);
+            assertThat(initialRequests).hasSize(7);
+            assertThat(value("SELECT COUNT(*) FROM t_oa_field_init i JOIN t_oa_field_batch b ON "
+                    + "b.workflow_type=i.workflow_type AND b.run_id=i.last_run_id WHERE b.origin='INITIAL'"
+                    + " AND b.request_date IS NULL AND b.received_at IS NOT NULL")).isEqualTo("5");
+        } finally {
+            if (initialResponse != null) initialResponse.countDown();
+            killApp();
+            execute("UPDATE t_oa_field_init i JOIN saved_progress p USING(workflow_type) SET i.state=p.state,"
+                    + "i.version=p.version,i.last_run_id=p.last_run_id,i.reason_code=p.reason_code,"
+                    + "i.updated_by=p.updated_by,i.updated_at=p.updated_at");
+            execute("UPDATE t_presales_oa_sync_config c JOIN saved_config s USING(workflow_type) SET c.enabled=s.enabled,"
+                    + "c.version=s.version,c.endpoint_url=s.endpoint_url,c.start_date=s.start_date,c.timeout_seconds=s.timeout_seconds");
+            execute("UPDATE t_issue_oa_source SET mapping_version=6 WHERE danh='" + tag + "009H' AND mapping_version=1");
+        }
+    }
+
+    private void verifyInitializationAccess(ObjectNode request) throws Exception {
+        String admin = token;
+        try {
+            token = null;
+            api("GET", INITIALIZATION, null, 401);
+            api("POST", INITIALIZATION, request, 401);
+            token = admin;
+            execute("UPDATE t_user SET is_system_admin=0 WHERE user_no='" + account + "'");
+            api("GET", INITIALIZATION, null, 403);
+            api("POST", INITIALIZATION, request, 403);
+            execute("UPDATE t_user SET is_system_admin=1 WHERE user_no='" + account + "'");
+            Files.createFile(work.resolve("deny-issue-view"));
+            api("GET", INITIALIZATION, null, 403);
+            api("POST", INITIALIZATION, request, 403);
+        } finally {
+            token = admin;
+            execute("UPDATE t_user SET is_system_admin=1 WHERE user_no='" + account + "'");
+            Files.deleteIfExists(work.resolve("deny-issue-view"));
+        }
+    }
+
+    private CompletableFuture<JsonNode> initialClick(ObjectNode request) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { return api("POST", INITIALIZATION, request, 202); }
+            catch (Exception e) { throw new java.util.concurrent.CompletionException(e); }
+        });
+    }
+
+    private static void assertUnbound(JsonNode item, String state, String version, String reason) {
+        assertThat(item.path("state").asText()).isEqualTo(state);
+        assertThat(item.path("version").textValue()).isEqualTo(version);
+        assertThat(item.has("reasonCode")).isTrue();
+        assertThat(item.path("reasonCode").textValue()).isEqualTo(reason);
+        for (String key : List.of("runId","runStatus","requestDate","rawRowCount","capturedRowCount",
+                "totalCount","processedCount","failedCount")) assertThat(item.path(key).isNull()).as(key).isTrue();
+    }
+
+    private static ObjectNode versions(JsonNode progress) {
+        var body = JSON.createObjectNode();
+        var versions = body.putObject("versions");
+        for (var item : progress.path("items")) {
+            versions.put(item.path("workflowType").asText(), item.path("version").textValue());
+        }
+        return body;
+    }
+
+    private JsonNode progress() throws Exception {
+        return api("GET", INITIALIZATION, null, 200);
+    }
+
+    private JsonNode settled() throws Exception {
+        waitFor("initialization settled", () -> {
+            for (var item : progress().path("items")) if ("RUNNING".equals(item.path("state").asText())) return false;
+            return true;
+        });
+        return progress();
+    }
+
+    private void verifyDailyReceipt(String run, JsonNode expected) throws Exception {
+        awaitStatus(run, "SUCCEEDED");
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_batch JOIN t_oa_field_bscm04 USING(workflow_type,run_id)"
+                + " WHERE origin='MANUAL' AND request_date='2026-11-20' AND run_id=" + run)).isEqualTo("1");
+        assertThat(progress()).isEqualTo(expected);
+    }
+
+    @Test
+    void oa009CapturesBatchesThroughBothIssueSources() throws Exception {
+        var first = mappedRow("009A", "  双行原文\n末行  ", "验收馆");
+        first.put("NODENAME", "04问题处理");
+        first.put("CHULIWENT02", "型号 A / v1.0");
+        var peer = mappedRow("009B", "其他单", "验收馆");
+        rows = List.of(first, peer, first);
+        String run = start();
+        // The worker remains blocked until release, so this is a repeat of the same active batch.
+        assertThat(start()).isEqualTo(run);
+        Files.createFile(work.resolve("release"));
+        awaitStatus(run, "SUCCEEDED");
+        assertCounts(run, 2, 0, 0, 0);
+        assertThat(requestedDates).containsExactly("2026-11-20");
+        String issue = sourceIssue("009A");
+        String regular = "/issues/" + issue + "/oa-source/batches";
+        String ops = "/technical-support/operations/" + issue + "/oa-source/batches";
+        String detail = "/" + run + "/rows";
+        JsonNode page = api("GET", regular, null, 200);
+        assertThat(api("GET", ops, null, 200)).isEqualTo(page);
+        assertThat(page.path("total").asInt()).isOne();
+        var batch = page.path("items").path(0);
+        assertThat(batch.path("workflowType").asText()).isEqualTo("BSCM04");
+        assertThat(batch.path("runId").textValue()).isEqualTo(run);
+        assertThat(batch.path("origin").asText()).isEqualTo("MANUAL");
+        assertThat(batch.path("requestDate").asText()).isEqualTo("2026-11-20");
+        assertThat(batch.path("dateProvided").asBoolean()).isTrue();
+        assertThat(batch.path("rowCount").asInt()).isEqualTo(2);
+        var data = api("GET", regular + detail, null, 200);
+        assertThat(api("GET", ops + detail, null, 200)).isEqualTo(data);
+        assertThat(data.path("total").asInt()).isEqualTo(2);
+        assertThat(data.path("items")).hasSize(2);
+        for (int index = 0; index < 2; index++) {
+            var row = data.path("items").path(index);
+            assertThat(row.path("sourceLine").asInt()).isEqualTo(1 + 2 * index);
+            assertThat(row.path("detailNo").asInt()).isEqualTo(index + 1);
+            var fields = row.path("fields");
+            assertThat(fields).hasSize(22);
+            assertThat(fields.path(0).path("key").asText()).isEqualTo("danh");
+            assertThat(fields.path(1).path("value").asText()).isEqualTo(first.get("NODENAME"));
+            assertThat(fields.path(2).path("value").asText()).isEqualTo(first.get("SHENQRQ"));
+            assertThat(fields.path(3).path("key").asText()).isEqualTo("qicr");
+            assertThat(fields.path(3).path("kind").asText()).isEqualTo("MISSING");
+            assertThat(fields.path(10).path("value").asText()).isEqualTo(first.get("XIANGXMS"));
+            assertThat(fields.path(17).path("key").asText()).isEqualTo("chuliwent02");
+            assertThat(fields.path(17).path("kind").asText()).isEqualTo("STRING");
+            assertThat(fields.path(17).path("value").asText()).isEqualTo(first.get("CHULIWENT02"));
+        }
+        String admin = token;
+        try {
+            token = null;
+            api("GET", regular + detail, null, 401);
+            token = loginReader();
+            assertThat(api("GET", regular + detail, null, 200).path("nodeCheck").isNull()).isTrue();
+        } finally {
+            token = admin;
+        }
+        api("GET", regular + "?pageSize=11", null, 422);
+        execute("INSERT INTO t_oa_sync_run(started_by,config_snapshot,status,stage,started_at,finished_at)"
+                + " SELECT started_by,config_snapshot,'SUCCEEDED','DONE',started_at,finished_at"
+                + " FROM t_oa_sync_run WHERE id=" + run);
+        String legacy = value("SELECT LAST_INSERT_ID()");
+        api("GET", regular + "/" + legacy + "/rows", null, 404);
+
+        rows = List.of(first, first);
+        String repeat = start();
+        awaitStatus(repeat, "SUCCEEDED");
+        assertCounts(repeat, 0, 0, 1, 0);
+        api("GET", "/issues/" + sourceIssue("009B") + "/oa-source/batches/" + repeat + "/rows", null, 404);
+        var changed = new HashMap<>(first);
+        changed.put("NODENAME", "01其他");
+        rows = List.of(changed, changed);
+        String updated = start();
+        awaitStatus(updated, "SUCCEEDED");
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_bscm04 WHERE danh_key='" + tag + "009A'")).isEqualTo("6");
+        assertThat(value("SELECT COUNT(*) FROM t_review_observation WHERE workflow_type='BSCM04' AND danh='"
+                + tag + "009A'")).isEqualTo("3");
+        assertThat(api("GET", ops + detail, null, 200).path("items")).isEqualTo(data.path("items"));
+        assertThat(api("GET", ops + "/" + updated + "/rows", null, 200)
+                .at("/items/0/fields/1/value").asText()).isEqualTo("01其他");
+        var history = api("GET", regular, null, 200).path("items");
+        assertThat(history).hasSize(3);
+        assertThat(history.path(0).path("runId").textValue()).isEqualTo(updated);
+        assertThat(history.path(1).path("runId").textValue()).isEqualTo(repeat);
+        assertThat(history.path(2).path("runId").textValue()).isEqualTo(run);
+
+        String before = value("SELECT raw_rows FROM t_issue_oa_source WHERE issue_id=" + issue);
+        String version = issueVersion(issue);
+        var bad = new HashMap<>(changed);
+        bad.put("XIANGXMS", "第二行失败时不能保留");
+        rows = List.of(bad, peer, bad);
+        trigger = "oa_it_" + tag;
+        execute("CREATE TRIGGER " + trigger + " BEFORE INSERT ON t_oa_field_bscm04 FOR EACH ROW BEGIN "
+                + "IF NEW.danh_key='" + tag + "009A' AND NEW.detail_no=2 THEN "
+                + "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='OA009 second line'; END IF; END");
+        String partial = start();
+        awaitStatus(partial, "PARTIAL_FAILED");
+        removeTrigger();
+        assertCounts(partial, 0, 0, 1, 1);
+        assertThat(value("SELECT raw_rows FROM t_issue_oa_source WHERE issue_id=" + issue)).isEqualTo(before);
+        assertThat(issueVersion(issue)).isEqualTo(version);
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_bscm04 WHERE run_id=" + partial)).isEqualTo("1");
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_document WHERE workflow_type='BSCM04' AND run_id="
+                + partial + " AND danh_key='" + tag + "009A'")).isEqualTo("0");
+        assertThat(value("SELECT COUNT(*) FROM t_review_observation WHERE workflow_type='BSCM04' AND run_id="
+                + partial + " AND danh='" + tag + "009A'")).isEqualTo("0");
+        assertThat(value("SELECT row_numbers FROM t_oa_sync_failure WHERE run_id=" + partial)
+                .replace(" ", "")).isEqualTo("[1,3]");
+        api("GET", ops + "/" + partial + "/rows", null, 404);
+        assertThat(api("GET", "/issues/" + sourceIssue("009B") + "/oa-source/batches", null, 200)
+                .at("/items/0/status").asText()).isEqualTo("PARTIAL_FAILED");
+    }
+
+    @Test
+    void allMaintenanceFieldsMatchEachSourceLineAndBothViews() throws Exception {
+        Path sample = Path.of("specs/009-audit-oa-fields/e2e/fields-009.json");
+        if (!Files.exists(sample)) sample = Path.of("..").resolve(sample);
+        JsonNode fields = JSON.readTree(sample.toFile()).required("BSCM04");
+        assertThat(fields.size()).isEqualTo(22);
+        var first = new java.util.LinkedHashMap<String, String>();
+        fields.forEach(f -> first.put(f.required("key").textValue(), f.required("value").textValue()));
+        first.put("danh", tag + "ALL22");
+        var second = new java.util.LinkedHashMap<>(first);
+        second.put("chuliwent03", "  不同行的处理结果  ");
+        Files.createFile(work.resolve("release"));
+        for (var other : List.of(first, second)) {
+            rows = List.of(first, other);
+            String run = start();
+            awaitStatus(run, "SUCCEEDED");
+            String issue = sourceIssue("ALL22");
+            String suffix = issue + "/oa-source/batches/" + run + "/rows";
+            var data = api("GET", "/issues/" + suffix, null, 200);
+            assertThat(api("GET", "/technical-support/operations/" + suffix, null, 200)).isEqualTo(data);
+            assertThat(data.required("items").size()).isEqualTo(2);
+            try (var statement = db.prepareStatement("""
+                    SELECT * FROM t_oa_field_bscm04 WHERE run_id=? AND danh_key=? ORDER BY detail_no
+                    """)) {
+                statement.setLong(1, Long.parseLong(run));
+                statement.setString(2, first.get("danh"));
+                try (var stored = statement.executeQuery()) {
+                    for (int i = 0; i < 2; i++) {
+                        assertThat(stored.next()).isTrue();
+                        JsonNode line = data.required("items").required(i);
+                        assertThat(stored.getInt("source_line")).isEqualTo(i+1);
+                        assertThat(stored.getInt("detail_no")).isEqualTo(i+1);
+                        assertThat(line.required("sourceLine").asInt()).isEqualTo(i+1);
+                        assertThat(line.required("detailNo").asInt()).isEqualTo(i+1);
+                        assertMaintenanceFields(stored, line.required("fields"), fields, rows.get(i));
+                    }
+                    assertThat(stored.next()).isFalse();
+                }
+            }
+        }
+    }
+
+    private static void assertMaintenanceFields(java.sql.ResultSet stored, JsonNode actual, JsonNode fields,
+                                                Map<String,String> row) throws Exception {
+        assertThat(actual.size()).isEqualTo(22);
+        for (int col = 0; col < 22; col++) {
+            String key = fields.required(col).required("key").textValue();
+            var field = actual.required(col);
+            assertThat(field.required("key").textValue()).isEqualTo(key);
+            assertThat(field.required("kind").textValue()).isEqualTo("STRING");
+            assertThat(field.required("value").textValue()).as(key).isEqualTo(row.get(key));
+            assertThat(stored.getString(key + "_kind")).isEqualTo("STRING");
+            assertThat(stored.getString(key)).as(key).isEqualTo(row.get(key));
+        }
+    }
+
+    @Test
+    void oa009KeepsDistinctIssueDatesPeopleAndProductBeforeFallback() throws Exception {
+        var complete = mappedRow("009D", "分列核对", "运维客户");
+        complete.put("NODENAME", "05归档确认");
+        complete.put("QICR", tag + "起草人");
+        complete.put("WENTCLGCS", tag + "处理人");
+        complete.put("CHANPXH", "  " + tag + "型号  甲  ");
+        complete.put("CHULIWENT02", tag + "型号甲 / 版本 2.3");
+        complete.put("YUJWCRQ", "2026-12-02");
+        complete.put("SHIJWCRQ", "2026-12-04");
+        var fallback = mappedRow("009F", "仅有要求日期", "运维客户");
+        fallback.put("NODENAME", "04问题处理");
+        rows = List.of(complete, fallback);
+        Files.createFile(work.resolve("release"));
+        String run = start();
+        awaitStatus(run, "SUCCEEDED");
+        assertCounts(run, 2, 0, 0, 0);
+
+        var issue = assertLifecycle("009D", "RESOLVED", "2026-12-04");
+        assertThat(issue.path("requiredCompletionDate").asText()).isEqualTo("2026-11-30");
+        assertThat(issue.path("expectedCompletionDate").asText()).isEqualTo("2026-12-02");
+        assertThat(issue.path("proposerName").asText()).isEqualTo(complete.get("SHENQR"));
+        assertThat(issue.at("/participants/0/displayName").asText()).isEqualTo(complete.get("WENTCLGCS"));
+        assertThat(issue.path("productName").asText()).isEqualTo(tag + "型号 甲");
+
+        var fields = api("GET", "/issues/" + sourceIssue("009D") + "/oa-source/batches/" + run + "/rows",
+                null, 200).at("/items/0/fields");
+        try (var statement = db.prepareStatement("""
+                SELECT qicr,shenqr,yujjcrq,kehmc,chanpxh,yujwcrq,wentclgcs,chuliwent02,shijwcrq
+                FROM t_oa_field_bscm04 WHERE run_id=? AND danh_key=?
+                """)) {
+            statement.setLong(1, Long.parseLong(run));
+            statement.setString(2, complete.get("DANH"));
+            try (var stored = statement.executeQuery()) {
+                assertThat(stored.next()).isTrue();
+                var columns = Map.of(3, "qicr", 4, "shenqr", 6, "yujjcrq", 7, "kehmc", 8, "chanpxh",
+                        9, "yujwcrq", 12, "wentclgcs", 17, "chuliwent02", 19, "shijwcrq");
+                for (var column : columns.entrySet()) {
+                    var field = fields.path(column.getKey());
+                    String key = column.getValue();
+                    assertThat(field.path("key").asText()).isEqualTo(key);
+                    String expected = complete.get(key.toUpperCase(Locale.ROOT));
+                    assertThat(stored.getString(key)).as(key).isEqualTo(expected);
+                    assertThat(field.path("value").textValue()).as(key).isEqualTo(expected);
+                }
+                assertThat(stored.next()).isFalse();
+            }
+        }
+        var pending = assertLifecycle("009F", "IN_PROGRESS", null);
+        assertThat(pending.path("expectedCompletionDate").asText()).isEqualTo("2026-11-30");
+        var original = api("GET", "/issues/" + sourceIssue("009F") + "/oa-source/batches/" + run + "/rows",
+                null, 200).at("/items/0/fields");
+        assertThat(original.at("/6/value").asText()).isEqualTo("2026-11-30T10:00:00");
+        assertThat(original.at("/9/kind").asText()).isEqualTo("MISSING");
+        assertThat(original.at("/19/kind").asText()).isEqualTo("MISSING");
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_bscm04 WHERE run_id=" + run
+                + " AND danh_key='" + tag + "009F' AND yujwcrq IS NULL AND shijwcrq IS NULL")).isEqualTo("1");
+    }
+
+    @Test
+    void oa009SeparatesFailedLocalReplaysByDocument() throws Exception {
+        Files.createFile(work.resolve("release"));
+        rows = List.of(mappedRow("009X", "重放甲", "验收馆"), mappedRow("009Y", "重放乙", "验收馆"));
+        awaitStatus(start(), "SUCCEEDED");
+        String where = " WHERE danh IN ('" + tag + "009X','" + tag + "009Y')";
+        String originalVersion = value("SELECT MIN(mapping_version) FROM t_issue_oa_source" + where);
+        try {
+            execute("UPDATE t_issue_oa_source SET mapping_version=1" + where);
+            installTrigger("UPDATE", "IF NEW.danh IN ('" + tag + "009X','" + tag + "009Y') THEN "
+                    + "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='OA009 local replay'; END IF;");
+            rows = List.of();
+            String replay = start();
+            awaitStatus(replay, "FAILED");
+            assertCounts(replay, 0, 0, 0, 2);
+            assertThat(value("SELECT COUNT(DISTINCT danh) FROM t_oa_sync_failure WHERE stage='REPLAY' "
+                    + "AND row_numbers=JSON_ARRAY(1) AND run_id=" + replay)).isEqualTo("2");
+            assertThat(value("SELECT raw_row_count FROM t_oa_sync_run WHERE id=" + replay)).isEqualTo("0");
+            assertThat(value("SELECT COUNT(*) FROM t_oa_field_bscm04 WHERE run_id=" + replay)).isEqualTo("0");
+            assertThat(value("SELECT COUNT(*) FROM t_review_observation WHERE workflow_type='BSCM04' "
+                    + "AND run_id=" + replay)).isEqualTo("0");
+        } finally {
+            removeTrigger();
+            execute("UPDATE t_issue_oa_source SET mapping_version=" + originalVersion + where);
         }
     }
 
@@ -614,6 +1107,26 @@ class OaSyncRunIntegrationTest {
         assertCloseNote("ARC", stillArchived, null, "OA同步关闭日期说明：取自OA归档日期（2026-11-26）");
         assertPendingConflict(archivedId, "1");
         System.out.printf("V02 OA resolved and invalid archive replay=%s%n", replay);
+    }
+
+    @Test
+    void policy008RecordsSharedIssueActualDateAndKeepsTheEarlierObservation() throws Exception {
+        Files.createFile(work.resolve("release"));
+        var item=dateRow("OA008",Map.of("NODENAME","05归档确认","SHIJWCRQ","2026-12-12",
+            "YUJWCRQ","2026-12-10","GUIDRQ","2026-12-13"));
+        rows=List.of(item);
+        String first=start();
+        awaitStatus(first,"SUCCEEDED");
+        item.put("NODENAME","04问题处理");
+        String second=start();
+        awaitStatus(second,"SUCCEEDED");
+        String proof="""
+            SELECT CONCAT(f.quality,':',f.completion_field,':',f.plan_on,':',IFNULL(DATE(f.completed_at+INTERVAL 8 HOUR),'-'))
+            FROM t_review_observation o JOIN t_review_oa_fact f ON f.id=o.fact_id
+            WHERE o.workflow_type='BSCM04' AND o.run_id=
+            """;
+        assertThat(value(proof+first)).isEqualTo("DONE:SHIJWCRQ:2026-12-10:2026-12-12");
+        assertThat(value(proof+second)).isEqualTo("WORKING:SHIJWCRQ:2026-12-10:-");
     }
 
     @Test
@@ -2117,7 +2630,7 @@ class OaSyncRunIntegrationTest {
         Files.deleteIfExists(port);
         var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
                 System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                Child.class.getName(), work.toString(), Boolean.toString(holdWorker));
+                Child.class.getName(), work.toString(), Boolean.toString(holdWorker), Boolean.toString(initializationFixture));
         builder.environment().put("PRD_OA_ALLOWED_URLS", endpoint());
         builder.environment().put("PRD_REDIS_PREFIX", "oa-it-" + tag + ":");
         builder.environment().put("PRD_FILES_ROOT", work.resolve("files").toString());
@@ -2174,6 +2687,18 @@ class OaSyncRunIntegrationTest {
         public static void main(String[] args) throws Exception {
             var context = (ServletWebServerApplicationContext) SpringApplication.run(PrdManageApplication.class, "--server.port=0");
             Path dir = Path.of(args[0]);
+            // Production grants system administrators all actions. Only this child can emulate a missing ISSUE/VIEW.
+            if (Boolean.parseBoolean(args[2])) {
+                var permissions = context.getBean(com.prdmanage.module.system.permission.PermissionService.class);
+                ((org.springframework.aop.framework.Advised) permissions).addAdvice(
+                    (org.aopalliance.intercept.MethodInterceptor) invocation -> {
+                        var values = invocation.getArguments();
+                        if ("hasAction".equals(invocation.getMethod().getName()) && values.length == 3
+                                && "ISSUE".equals(values[1]) && "VIEW".equals(values[2])
+                                && Files.exists(dir.resolve("deny-issue-view"))) return false;
+                        return invocation.proceed();
+                    });
+            }
             if (Boolean.parseBoolean(args[1])) {
                 context.getBean("oaSyncExecutor", ExecutorService.class).submit(() -> {
                     while (!Files.exists(dir.resolve("release"))) Thread.sleep(20);

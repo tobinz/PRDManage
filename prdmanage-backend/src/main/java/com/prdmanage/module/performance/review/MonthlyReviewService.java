@@ -45,16 +45,16 @@ public class MonthlyReviewService {
     public JsonNode calculate(CurrentUser actor,LocalDate m,Map<String,String> command) {
         access.require(actor,"CALCULATE");
         return guard.once(actor,"CALCULATE",m.toString(),command.get("requestId"),command,
-            ()->publish(actor,periods.writable(m,command.get("revision")),null,null));
+            ()->publish(actor,periods.writable(m,command.get("revision")),null,null,null));
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
-    public void publishCurrent(ReviewRefreshTypes.Attempt a) {
+    public void publishCurrent(ReviewRefreshTypes.Attempt a,ReviewRefreshInputs.Comparison expected) {
         if (!dates.clock().businessDate().equals(a.cutoff())) throw new ReviewInputService.Changed();
         var period=periods.writable(a.month(),Objects.toString(a.revision(),null));
         if (!refresh.running(a) || !a.rule().equals(periods.scoringRules(period).version))
             throw new ReviewInputService.Changed();
-        publish(null,period,null,a);
+        publish(null,period,null,a,expected);
     }
 
     @Transactional(isolation=Isolation.READ_COMMITTED)
@@ -69,7 +69,7 @@ public class MonthlyReviewService {
     JsonNode edit(CurrentUser actor,LocalDate month,Edit edit) {
         edit.authorize(adjustments,actor,month);
         var result=guard.once(actor,edit.fromList()?"ADJUST":"EVENT",month+"/"+edit.user(),edit.requestId(),edit.body(),
-                ()->publish(actor,periods.existing(month,edit.revision(),edit.periodVersion()),edit,null));
+                ()->publish(actor,periods.existing(month,edit.revision(),edit.periodVersion()),edit,null,null));
         // A retry may return a receipt stored before the caller's scope was narrowed.
         edit.authorize(adjustments,actor,month);
         if (result instanceof ObjectNode receipt && receipt.has("pendingCount") && !adjustments.canSeePeriodTotals(actor)) {
@@ -139,16 +139,25 @@ public class MonthlyReviewService {
         };
     }
 
-    private Object publish(CurrentUser actor,ReviewPeriodMapper.Period period,Edit edit,ReviewRefreshTypes.Attempt attempt) {
+    private Object publish(CurrentUser actor,ReviewPeriodMapper.Period period,Edit edit,
+                           ReviewRefreshTypes.Attempt attempt,ReviewRefreshInputs.Comparison expected) {
         LocalDate month=period.month();
         long revision=period.revision()+1;
         boolean list=edit!=null && edit.fromList();
         long prior=edit==null?0:lockTarget(actor,month,edit);
-        var rules=periods.scoringRules(period);
         boolean currentMonth=month.equals(dates.current());
         if (!currentMonth && attempt!=null) throw new ReviewInputService.Changed();
         if (!currentMonth && period.revision()>0 && edit==null)
             periods.authorizeHistory(actor.id(),period);
+        ReviewEvaluationContext context;
+        try {
+            context=periods.evaluation(period);
+        } catch (com.prdmanage.common.ApiException invalid) {
+            if (edit!=null && !currentMonth)
+                throw ReviewErrors.historyChanged("历史规则或来源水位无法核实");
+            throw invalid;
+        }
+        var rules=context.rules();
         boolean historicalEdit=edit!=null && !currentMonth;
         boolean restricted=edit!=null && (historicalEdit || list || !actor.systemAdmin());
         if (edit!=null && !rules.version.equals(period.ruleVersion())) {
@@ -159,9 +168,11 @@ public class MonthlyReviewService {
             throw new ReviewInputService.Changed();
         var cutoff=edit!=null?period.cutoffDate():dates.cutoff(month);
         if (period.revision()>0) sheets.requireRoster(month,period.revision());
-        sheets.protectRule(period,rules,false);
+        sheets.protectRule(period,context,false);
         var members=membership.snapshot(month);
-        var snapshot=input.load(cutoff,rules);
+        var snapshot=input.load(cutoff,context);
+        if (expected!=null && (!expected.context().equals(context) || !members.equals(expected.target())
+                || !input.same(expected.marks(),snapshot))) throw new ReviewInputService.Changed();
         if (historicalEdit) {
             if (!input.same(period.sourceWatermarks(),snapshot))
                 throw ReviewErrors.historyChanged("历史来源已变化或缺少核算依据");
@@ -176,8 +187,8 @@ public class MonthlyReviewService {
             boolean sheetReady=score(c,id,sheets.sheet(month,revision,id));
             if (!sheetReady) pending++;
         }
-        input.verify(cutoff,snapshot.marks().toString(),rules);
-        sheets.protectRule(period,rules,true);
+        input.verify(cutoff,snapshot.marks().toString(),context);
+        sheets.protectRule(period,context,true);
         sheets.protectConfirmed(month,revision,edit==null?null:edit.user(),restricted,
                 rules.revised() && edit!=null && edit.inputId()!=null ? edit.key() : null);
         membership.verify(month,members);

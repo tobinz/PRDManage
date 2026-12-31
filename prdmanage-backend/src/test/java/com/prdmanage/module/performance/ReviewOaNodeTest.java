@@ -11,6 +11,71 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 class ReviewOaNodeTest {
     @ParameterizedTest
+    @CsvSource({
+        "COM04,02任务确认与处理,WORKING,JIHUAWCRQ,TJRQ02",
+        "COM04,03检查确认,DONE,JIHUAWCRQ,TJRQ02",
+        "COM04,00结束,DONE,JIHUAWCRQ,TJRQ02",
+        "COM04,00归档,UNASSIGNED,JIHUAWCRQ,TJRQ02",
+        "SER01,05D工程师处理（图书）,WORKING,YUJWCRQ,TJRQ05D",
+        "SER01,05E 费用承担部门审批,DONE,YUJWCRQ,TJRQ05D",
+        "SER01,06任务关闭,DONE,YUJWCRQ,TJRQ05D",
+        "SER01,00结束,DONE,YUJWCRQ,TJRQ05D",
+        "SER01,05费用承担部门审批,UNASSIGNED,YUJWCRQ,TJRQ05D",
+        "SER01,05D工程师处理,UNASSIGNED,YUJWCRQ,TJRQ05D",
+        "SER01,05D工程师处理（其他）,UNASSIGNED,YUJWCRQ,TJRQ05D",
+        "SER01,05 D工程师处理（图书）,UNASSIGNED,YUJWCRQ,TJRQ05D",
+        "BSAL05,06软件处理,WORKING,JIHRJDZRQ,TIJSJ",
+        "BSAL05,07软件归档,DONE,JIHRJDZRQ,TIJSJ",
+        "BSAL05,08　到货验收,DONE,JIHRJDZRQ,TIJSJ",
+        "BSAL05,00结束,DONE,JIHRJDZRQ,TIJSJ",
+        "BSAL05,06任务关闭,UNASSIGNED,JIHRJDZRQ,TIJSJ",
+        "BSCM04,04问题处理,WORKING,YUJWCRQ,SHIJWCRQ",
+        "BSCM04,05归档确认,DONE,YUJWCRQ,SHIJWCRQ",
+        "BSCM04,00结束,DONE,YUJWCRQ,SHIJWCRQ",
+        "BSCM04,00归档,UNASSIGNED,YUJWCRQ,SHIJWCRQ",
+        "SER02,05工程师现场处理,WORKING,YUJWCRQ,TJRQ05",
+        "SER02,08任务关闭审批,DONE,YUJWCRQ,TJRQ05",
+        "SER02,00归档,DONE,YUJWCRQ,TJRQ05",
+        "SER02,00结束,UNASSIGNED,YUJWCRQ,TJRQ05"
+    })
+    void policy008MatchesOnlyFullNamesWithinFlow(String flow,String node,String state,String plan,String completion) {
+        var rows=JsonNodeFactory.instance.arrayNode();
+        rows.addObject().put("NODENAME",node).put(plan,"2026-12-10").put("SHENQRQ","2026-12-01")
+            .put(completion,"2026-12-11T16:00:00Z").put("GUIDRQ","2026-12-17");
+        var value=ReviewOaEvidence.parse008(flow,rows);
+        assertThat(value.quality()).isEqualTo(state);
+        assertThat(value.node()).isEqualTo(node);
+        assertThat(value.planOn()).isEqualTo("2026-12-10");
+        assertThat(value.completionField()).isEqualTo(completion);
+        if ("DONE".equals(state)) assertThat(value.completedOn()).isEqualTo("2026-12-12");
+        else assertThat(value.completedOn()).isNull();
+    }
+
+    @Test void policy008SeparatesWhitespaceConflictAndMissingNode() {
+        var rows=JsonNodeFactory.instance.arrayNode();
+        var row=rows.addObject().put("NODENAME"," 05E\t费用承担部门审批　");
+        assertThat(ReviewOaEvidence.parse008("SER01",rows).quality()).isEqualTo("DONE");
+        row.put("NODENAME","05E\n费用承担部门审批");
+        assertThat(ReviewOaEvidence.parse008("SER01",rows).quality()).isEqualTo("UNASSIGNED");
+        row.put("NODENAME","05D工程师处理（图书）");
+        var other=rows.addObject().put("NODENAME","05D工程师处理");
+        assertThat(ReviewOaEvidence.parse008("SER01",rows).quality()).isEqualTo("CONFLICT");
+        assertThat(ReviewOaEvidence.parse("SER01",rows).quality()).isEqualTo("WORKING");
+        other.remove("NODENAME");
+        assertThat(ReviewOaEvidence.parse008("SER01",rows).quality()).isIn("CONFLICT","MISSING_NODE");
+        row.remove("NODENAME");
+        assertThat(ReviewOaEvidence.parse008("SER01",rows).quality()).isEqualTo("MISSING_NODE");
+    }
+
+    @Test void policy008SkipsAnExplicitlyExcludedNodeBeforeConflictingDates() {
+        var rows=JsonNodeFactory.instance.arrayNode();
+        rows.addObject().put("NODENAME","00结束").put("SHENQRQ","2026-12-01").put("TJRQ05","2026-12-10");
+        rows.addObject().put("NODENAME","00结束").put("SHENQRQ","2026-12-02").put("TJRQ05","2026-12-14");
+        assertThat(ReviewOaEvidence.parse008("SER02",rows).quality()).isEqualTo("UNASSIGNED");
+        assertThat(ReviewOaEvidence.parse008("SER02",rows).planOn()).isNull();
+    }
+
+    @ParameterizedTest
     @CsvSource({"SER01,06任务关闭,TJRQ05D","SER02,08任务关闭审批,TJRQ05"})
     void dateAnomalyCannotReplaceNodeOrCompletionEvidence(String flow,String node,String field) {
         var rows=JsonNodeFactory.instance.arrayNode();

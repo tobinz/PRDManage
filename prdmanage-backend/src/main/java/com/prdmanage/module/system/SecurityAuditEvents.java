@@ -54,6 +54,14 @@ public class SecurityAuditEvents {
         audit.record(actorId, "RD_PROJECT", projectId, action, summary);
     }
 
+    public void oaInitialization(long actor, String flow, long version, Long run, String reason) {
+        var summary = object().put("workflowType", flow).put("version", Long.toString(version))
+                .put("result", reason == null ? "RUNNING" : reason);
+        if (run == null) summary.putNull("runId");
+        else summary.put("runId", Long.toString(run));
+        audit.record(actor, "OA_FIELD_INIT", run == null ? 0L : run, version == 0 ? "START" : "RETRY", summary);
+    }
+
     public static ObjectNode oaSummary(long runId, Set<OaChange> changes) {
         var summary = object().put("runId", Long.toString(runId));
         if (!changes.isEmpty()) {

@@ -60,6 +60,7 @@ class DatabaseViewerIntegrationTest {
     private static final String API = "/api/system/database/";
 
     @Autowired JdbcTemplate jdbc;
+    @Autowired DatabaseRowQueryService rowQuery;
     @Autowired ObjectMapper json;
     @Autowired RoleService roles;
     @Autowired PlatformTransactionManager transactions;
@@ -244,6 +245,115 @@ class DatabaseViewerIntegrationTest {
             get(path, readerToken, 403);
         }
         assertValidation("tables/t_presales_support/rows?sortBy=legacy_expected_completion_date", "sortBy");
+    }
+
+    @Test
+    void protectsEveryCapturedOaColumnAndRejectsIndirectReads() throws Exception {
+        var tables = get("tables?module=" + encode("OA 工单同步"), adminToken, 200).path("items");
+        var references = Map.of(
+                "batch", List.of("run_id", "issue_run_id", "support_run_id"),
+                "init", List.of("last_run_id", "updated_by"),
+                "document", List.of("run_id", "danh_key", "issue_id", "support_id"),
+                "variant", List.of("run_id", "danh_key", "field_key", "occurrence_no", "original_key",
+                        "value_kind", "value_text"));
+        var counts = Map.of("com04", 13, "ser01", 15, "bsal05", 10, "bscm04", 22, "ser02", 15);
+        for (var suffix : Stream.concat(references.keySet().stream(), counts.keySet().stream()).toList()) {
+            String table = "t_oa_field_" + suffix;
+            assertChinese(named(tables, "tableName", table).path("description").asText(), table);
+            String path = "tables/" + table;
+            var columns = get(path + "/schema", adminToken, 200).path("columns");
+            var projected = get(path + "/rows", adminToken, 200).path("columns");
+            get(path + "/schema", readerToken, 403);
+            get(path + "/rows", readerToken, 403);
+            var masked = references.get(suffix);
+            if (counts.containsKey(suffix)) {
+                var names = texts(columns, "columnName");
+                var keys = names.stream().filter(name -> name.endsWith("_kind"))
+                        .map(name -> name.substring(0, name.length() - "_kind".length())).toList();
+                assertThat(keys).as(table).hasSize(counts.get(suffix)).contains("danh", "nodename");
+                assertThat(names).contains("workflow_type", "run_id", "danh_key", "source_line", "detail_no")
+                        .hasSize(5 + 2 * keys.size());
+                masked = Stream.concat(Stream.of("run_id", "danh_key"),
+                        keys.stream().flatMap(name -> Stream.of(name, name + "_kind"))).toList();
+            }
+            for (String column : masked) {
+                for (var source : List.of(columns, projected)) {
+                    var meta = named(source, "columnName", column);
+                    assertThat(meta.path("masked").asBoolean()).as(table + "." + column).isTrue();
+                    assertChinese(meta.path("description").asText(), column);
+                }
+            }
+            String probe = counts.containsKey(suffix) ? "nodename" : masked.getLast();
+            assertValidation(path + "/rows?sortBy=" + probe, "sortBy");
+            assertValidation(path + "/rows?filterColumn=" + probe + "&filterOp=IS_NOT_NULL", "filterColumn");
+        }
+    }
+
+    @Test
+    void originalOaJsonProjectionKeepsItsAdministratorBoundary() throws Exception {
+        for (String table : List.of("t_issue_oa_source", "t_presales_oa_source",
+                "t_oa_sync_failure", "t_presales_oa_sync_failure")) {
+            String path = "tables/" + table;
+            var columns = get(path + "/schema", adminToken, 200).path("columns");
+            assertThat(named(columns, "columnName", "raw_rows").path("masked").booleanValue()).isFalse();
+            get(path + "/schema", readerToken, 403);
+            for (String query : List.of("", "?sortBy=raw_rows", "?filterColumn=raw_rows&filterOp=IS_NOT_NULL")) {
+                get(path + "/rows" + query, readerToken, 403);
+                var page = get(path + "/rows" + query, adminToken, 200);
+                assertThat(named(page.path("columns"), "columnName", "raw_rows")
+                        .path("dataCategory").asText()).isEqualTo("JSON");
+            }
+        }
+    }
+
+    @Test
+    void neverProjectsCapturedTextOrVariantLengthsIntoTheViewer() {
+        new TransactionTemplate(transactions).executeWithoutResult(transaction -> {
+            transaction.setRollbackOnly();
+            jdbc.update("""
+                    INSERT INTO t_oa_sync_run (started_by,config_snapshot,status,stage,started_at)
+                    VALUES (?,JSON_OBJECT(),'RUNNING','APPLYING',UTC_TIMESTAMP(3))
+                    """, ADMIN);
+            long run = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            jdbc.update("""
+                    INSERT INTO t_issue_oa_source (issue_id,danh,raw_rows,synced_at,content_hash,applied_values)
+                    VALUES (?,'VIEWER-009',JSON_ARRAY(),UTC_TIMESTAMP(3),REPEAT('a',64),JSON_OBJECT())
+                    """, ISSUE);
+            jdbc.update("""
+                    INSERT INTO t_oa_field_batch (workflow_type,run_id,issue_run_id,origin,dispatch_at,received_at)
+                    VALUES ('BSCM04',?,?,'MANUAL',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                    """, run, run);
+            jdbc.update("""
+                    INSERT INTO t_oa_field_document (workflow_type,run_id,danh_key,issue_id,row_count,captured_at)
+                    VALUES ('BSCM04',?,'VIEWER-009',?,1,UTC_TIMESTAMP(3))
+                    """, run, ISSUE);
+            jdbc.update("""
+                    INSERT INTO t_oa_field_bscm04 (workflow_type,run_id,source_line,danh_key,detail_no,
+                      danh,danh_kind,nodename_kind,shenqrq_kind,qicr_kind,shenqr_kind,yunwjc_kind,yujjcrq_kind,
+                      kehmc_kind,chanpxh_kind,yujwcrq_kind,xiangxms,xiangxms_kind,xiangmjb_kind,wentclgcs_kind,
+                      yunwcl_kind,xiugdm_kind,renwulx_kind,dingzhidjlx_kind,chuliwent02_kind,chuliwent03_kind,
+                      shijwcrq_kind,liuczt_kind,guidrq_kind)
+                    VALUES ('BSCM04',?,1,'VIEWER-009',1,'VIEWER-009','STRING','CONFLICT',
+                      'MISSING','MISSING','MISSING','MISSING','MISSING','MISSING','MISSING','MISSING',
+                      REPEAT('甲',4101),'STRING','MISSING','MISSING','MISSING','MISSING','MISSING',
+                      'MISSING','MISSING','MISSING','MISSING','MISSING','MISSING')
+                    """, run);
+            jdbc.update("""
+                    INSERT INTO t_oa_field_variant (workflow_type,run_id,danh_key,source_line,field_key,
+                        occurrence_no,original_key,value_kind,value_text)
+                    VALUES ('BSCM04',?,'VIEWER-009',1,'nodename',1,'nodename','STRING',REPEAT('乙',4102)),
+                           ('BSCM04',?,'VIEWER-009',1,'nodename',2,'NODENAME','STRING','04问题处理')
+                    """, run, run);
+            for (String table : List.of("t_oa_field_bscm04", "t_oa_field_variant")) {
+                var page = rowQuery.listTableRows(table, new DatabaseTypes.RowQuery(1, 10, null, null, null, null, null));
+                assertThat(page.items()).hasSize(table.endsWith("variant") ? 2 : 1);
+                for (var row : page.items()) {
+                    assertThat(row.values()).containsEntry("danh_key", MASK)
+                            .containsEntry(table.endsWith("variant") ? "value_text" : "xiangxms", MASK);
+                    assertThat(row.truncatedColumns()).isEmpty();
+                }
+            }
+        });
     }
 
     private void assertRdImportSchema() throws Exception {

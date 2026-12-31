@@ -20,6 +20,10 @@ class ReviewAdjustmentScopeContractTest extends AdjustmentPublicationFixture {
         assertThat(pending.required("accessStamp")).isNotEqualTo(before.required("accessStamp"));
         assertThat(pending.required("revision")).isEqualTo(before.required("revision"));
         reject(person,404);
+        // A client holding the previous revision and access stamp must not regain the old scope.
+        var retry=read(status+"?previousRevision=4");
+        assertThat(retry.required("roleRefreshPending").asBoolean()).isTrue();
+        assertThat(retry.required("accessStamp")).isEqualTo(pending.required("accessStamp"));
         reject(BASE+"/editor-context?userId="+MEMBER+"&indicator=STANDARD&revision=4",404);
         reject(BASE+"/history?userId="+MEMBER+"&indicator=SUPPORT&revision=4",404);
         assertThat(read(BASE+"/people").required("total").asInt(-1)).isZero();

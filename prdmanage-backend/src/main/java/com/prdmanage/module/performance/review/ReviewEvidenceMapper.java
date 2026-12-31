@@ -91,6 +91,7 @@ public class ReviewEvidenceMapper {
                     AND c.source_type=i.source_type AND c.source_key=i.source_key AND c.operation IN ('SET','RESTORE')
                 """ + ReviewAccessMapper.FACT + """
                 WHERE t.sheet_id=:sheet AND t.indicator=:indicator AND i.month=:month AND i.revision=:revision
+                  AND i.state<>'EXCLUDED'
                 """;
         if (!scopes.isEmpty()) {
             var sources = ReviewAccessMapper.sources(scopes,false,false);

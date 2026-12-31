@@ -66,12 +66,20 @@ public class ReviewPeriodService {
                 .put("fromRevision",Long.toString(period.revision())).put("revision",Long.toString(period.revision()+1)));
     }
 
+    public boolean useLatest(LocalDate month) {
+        return ReviewEvaluationContext.activeMonth(periods.cutover(),month,dates.current());
+    }
+
+    ReviewEvaluationContext evaluation(ReviewPeriodMapper.Period period) {
+        return ReviewEvaluationContext.target(period,scoringRules(period),useLatest(period.month()));
+    }
+
     void requireAligned(LocalDate month) {
         if (refresh.rolePending(month))
             throw ReviewErrors.conflict(month.isBefore(dates.current())?"月末角色变化尚未核对，请先按原月核算":"角色变化尚未核对，请等待刷新");
     }
 
-    // An explicit rollout can upgrade a new calculation, never a read, signature or freeze.
+    // The current active month uses the released policy. Earlier months retain their cutover history.
     ReviewRuleSet scoringRules(ReviewPeriodMapper.Period period) {
         return scoringRules(period.month(),period.ruleVersion());
     }
@@ -81,6 +89,7 @@ public class ReviewPeriodService {
         var from=cut.expectedFromMonth();
         var approved=cut.scoringFromMonth()!=null ? cut.scoringFromMonth() : scoringFrom;
         var existing=ReviewRuleSet.resolve(version);
+        if (useLatest(month)) return ReviewRuleSet.V3;
         if (approved!=null && !month.isBefore(approved)) return ReviewRuleSet.V3;
         return existing.upgrade(validTasksFrom!=null && !month.isBefore(validTasksFrom),
                 from!=null && !month.isBefore(from));

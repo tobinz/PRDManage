@@ -16,7 +16,8 @@ public class ReviewInputMapper {
         var inputs=new ArrayList<Object[]>();
         var index=new HashMap<List<String>,Task>();
         for (var t:tasks) {
-            index.put(List.of(t.sourceType(),t.sourceKey()),t);
+            if (index.put(List.of(t.sourceType(),t.sourceKey()),t)!=null)
+                throw ReviewErrors.conflict("同一来源在本版重复，请核对单号");
             inputs.add(new Object[]{month,revision,t.sourceType(),t.sourceKey(),t.factId(),t.sourceVersion(),
                 t.state(),t.plannedOn(),t.completedOn(),t.overdueDays(),t.reason(),t.label(),t.businessNo()});
         }

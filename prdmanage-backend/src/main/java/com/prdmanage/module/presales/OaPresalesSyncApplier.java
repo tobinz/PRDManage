@@ -5,6 +5,8 @@ import static com.prdmanage.module.issue.OaSyncRunMapper.Result.*;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.OaExpectedDate;
+import com.prdmanage.module.integration.OaFieldCaptureService;
+import com.prdmanage.module.integration.OaFieldRow;
 import com.prdmanage.module.issue.OaIssueReferences;
 import com.prdmanage.module.issue.OaIssueReferences.Cache;
 import com.prdmanage.module.issue.OaSyncRunMapper;
@@ -34,6 +36,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OaPresalesSyncApplier {
     @org.springframework.beans.factory.annotation.Autowired
     private com.prdmanage.module.performance.review.ReviewOaFactMapper reviewFacts;
+    @org.springframework.beans.factory.annotation.Autowired
+    private OaFieldCaptureService capture;
     private static final Logger LOG = LoggerFactory.getLogger(OaPresalesSyncApplier.class);
     private static final int ATTEMPTS = 3;
     private final PresalesMapper supports;
@@ -78,14 +82,22 @@ class OaPresalesSyncApplier {
 
     PendingDate apply(OaSyncRunMapper runs, long run, CurrentUser actor, Item item, Token token, Cache cache) {
         token.check();
-        var input = new Input(runs, run, actor, item, token, cache, item.digest());
+        var input = new Input(runs, run, actor, item, token, cache, item.digest(), item.lines(token));
         if (!OaPresalesBatch.validDanh(item.danh())) {
             fail(input, "GROUP", "INVALID_DANH", "OA 单号为空或超过 64 个字符");
             return null;
         }
+        if (input.lines().stream().anyMatch(line -> line.row().rejected())) {
+            fail(input, "GROUP", "OA_FIELD_CONFLICT", "来源字段冲突或无法无损保存");
+            return null;
+        }
+        return OaFieldCaptureService.withDocument(item.workflow().name(), run, item.danh(), () -> applyDocument(input));
+    }
+
+    private PendingDate applyDocument(Input input) {
         try {
             return retry(input);
-        } catch (CancellationException cancelled) {
+        } catch (CancellationException | OaFieldCaptureService.ExpiredBatch cancelled) {
             throw cancelled;
         } catch (RuntimeException failure) {
             var error = describe(failure);
@@ -97,6 +109,8 @@ class OaPresalesSyncApplier {
     private PendingDate retry(Input input) {
         for (int attempt = 1; ; attempt++) {
             input.token().check();
+            if (already(input, false)) return null;
+            capture.beforeReservation(input.item().workflow().name(), input.run(), input.item().danh());
             try {
                 var seen = peek(input.item());
                 if (!input.item().legacy() && seen.support() == null && input.item().date("SHENQRQ").value() == null) {
@@ -110,18 +124,38 @@ class OaPresalesSyncApplier {
                     var previous = seen.previousDate();
                     var expected = item.serviceDate() ? OaExpectedDate.resolve(item.rows(), previous.date()) : null;
                     write(input, seen, reserved, item.serviceDate() ? previous : null);
+                    // Keep the original project → support → source → run lock order. Cancellation
+                    // can still mark the run while business validation or auditing is in progress.
+                    if (already(input, true)) {
+                        tx.setRollbackOnly();
+                        input.cache().invalidate();
+                        return null;
+                    }
                     long id = seen.source()==null ? sources.find(item.workflow(),item.danh(),false).orElseThrow().supportId()
                             : seen.source().supportId();
+                    capture.save(item.workflow().name(), input.run(), item.danh(), id, input.lines());
                     reviewFacts.observe(item.workflow().name(),item.danh(),id,input.run(),item.rows(),expected);
+                    input.token().check();
                     if (expected == null || expected.equals(previous)) return null;
                     return new PendingDate(id, seen.support() == null ? -1 : seen.support().version(),
                             input.hash(), previous, expected);
                 });
             } catch (RuntimeException failure) {
+                if (failure instanceof CancellationException) throw failure;
+                if (already(input, false)) {
+                    input.cache().invalidate();
+                    return null;
+                }
                 if (attempt >= ATTEMPTS || !retryable(failure)) throw failure;
                 input.cache().invalidate();
             }
         }
+    }
+
+    private boolean already(Input input, boolean locked) {
+        Item item = input.item();
+        return capture.already(item.workflow().name(), input.run(), item.danh(), input.lines(), locked)
+                || sources.failed(input.run(), item);
     }
 
     private Seen peek(Item item) {
@@ -175,7 +209,7 @@ class OaPresalesSyncApplier {
     private void countUnchanged(Input input, Seen seen) {
         var source = seen.source();
         var support = seen.support();
-        if (input.item().legacy()) sources.refreshSupplemental(support.id(), input.item());
+        sources.refreshSupplemental(support.id(), input.item());
         var owners = relations.owners(support.id());
         boolean unreviewed = !input.hash().equals(source.reviewedHash()) && sources.hasManualDivergence(support, owners, source);
         if (unreviewed && sources.flagManualDivergence(support.id())) {
@@ -238,13 +272,20 @@ class OaPresalesSyncApplier {
     private void fail(Input input, String stage, String code, String reason) {
         var item = input.item();
         try {
-            writes.executeWithoutResult(tx -> {
+            boolean recorded = Boolean.TRUE.equals(writes.execute(tx -> {
                 input.token().check();
+                sources.lockFailureRun(input.run(), item.workflow());
+                if (sources.failed(input.run(), item)) return false;
+                if (OaPresalesBatch.validDanh(item.danh()) && input.lines().stream().noneMatch(line -> line.row().rejected())
+                        && capture.already(item.workflow().name(), input.run(), item.danh(), input.lines(), false)) {
+                    return false;
+                }
                 input.runs().fail(input.run(), item.danh(), item.numbers(), String.join("、",
                                 item.values(item.workflow() == PresalesTypes.Workflow.BSAL05 ? "SHENQRQ" : "GUIDRQ")),
                         stage, code, reason, item.rows().toString());
-            });
-            LOG.warn("OA presales sync {} item failed stage={} errorCode={}", input.run(), stage, code);
+                return true;
+            }));
+            if (recorded) LOG.warn("OA presales sync {} item failed stage={} errorCode={}", input.run(), stage, code);
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (RuntimeException failure) {
@@ -262,6 +303,7 @@ class OaPresalesSyncApplier {
             return OaPresalesLifecycle.historicallyClosed(support, source);
         }
     }
-    private record Input(OaSyncRunMapper runs, long run, CurrentUser actor, Item item, Token token, Cache cache, String hash) {}
+    private record Input(OaSyncRunMapper runs, long run, CurrentUser actor, Item item, Token token, Cache cache,
+                         String hash, List<OaFieldRow.Line> lines) {}
     private record Failure(String code, String reason) {}
 }

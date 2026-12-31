@@ -94,8 +94,72 @@ class MonthlyReviewIntegrationTest {
     @Autowired com.prdmanage.module.performance.review.MonthlyReviewService reviews;
     @Autowired com.prdmanage.module.performance.review.ReviewQueryService query;
 
+    @Autowired com.prdmanage.module.performance.review.ReviewAdjustmentQueryService adjustments;
+
+    @Test void a09PublishedInputsMatchAcrossAllFourViewsAndRestrictedEvidenceOmitsScores() {
+        activate();
+        var month=LocalDate.of(2026,12,1);
+        db.update("""
+            INSERT INTO t_review_period(month,cutoff_date,revision,rule_version,source_watermarks)
+            VALUES('2026-12-01','2026-12-17',1,'3',JSON_OBJECT('cutoff','2026-12-17',
+              'inputDigest','seed','coverage',JSON_OBJECT(),'batches',JSON_ARRAY(),'ruleVersion','3',
+              'oaNodePolicy','008','oaNodePolicyFromRevision','1'))
+            """);
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at,total_count,raw_row_count)
+            VALUES(992201,?,'{}','SUCCEEDED','DONE','2026-12-16','2026-12-16',2,2)
+            """,ADMIN.id());
+        db.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,plan_on,
+              completed_at,completion_field,digest,quality,owner_ids,expected_state)
+            VALUES('SER01','accepted',90101,992201,'2026-12-16','05E费用承担部门审批','2026-12-10',
+                  '2026-12-12','TJRQ05D','accepted','DONE',JSON_ARRAY(?),'VALUE'),
+                  ('SER01','excluded',90102,992201,'2026-12-16','05D工程师处理','2026-12-10',
+                  NULL,'TJRQ05D','excluded','WORKING',JSON_ARRAY(?),'VALUE')
+            """,USER.id(),USER.id());
+        db.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=992201");
+        reviews.calculate(ADMIN,month,java.util.Map.of("requestId","a09","revision","1"));
+        var sheet=query.sheet(ADMIN,month,USER.id(),"2");
+        var list=(java.util.Map<?,?>)query.list(ADMIN,month,"RD_MEMBER",USER.userNo(),1,10);
+        var row=(java.util.Map<?,?>)((PageResult<?>)list.get("page")).items().getFirst();
+        assertThat(row.get("scores")).isEqualTo(sheet.get("scores"));
+        assertThat(row.get("total")).isEqualTo(sheet.get("total"));
+        var detail=(com.prdmanage.module.performance.review.ReviewEvidenceService.Evidence)
+                evidence.evidence(ADMIN,month,USER.id(),"SUPPORT","2",1,10);
+        assertThat(detail.visibility()).isEqualTo("FULL");
+        assertThat(detail.score()).isEqualByComparingTo("19");
+        assertThat(detail.page().total()).isOne();
+        var task=(com.prdmanage.module.performance.review.ReviewEvidenceService.Task)detail.page().items().getFirst();
+        assertThat(task.sourceKey()).isEqualTo("accepted");
+        assertThat(task.overdueDays()).isEqualTo(2);
+        assertThat(task.originalDeduction()).isEqualByComparingTo("1");
+        var filter=new com.prdmanage.module.performance.review.ReviewAdjustmentTypes.Query("SUPPORT",ID,null,"2",1,10);
+        var items=adjustments.list(ADMIN,month,filter);
+        assertThat(items.revision()).isEqualTo(sheet.get("revision")).isEqualTo(list.get("revision")).isEqualTo(detail.revision());
+        assertThat(items.page().total()).isOne();
+        var loc=new com.prdmanage.module.performance.review.ReviewAdjustmentTypes.Location(null,"SER01","accepted",null,null,null);
+        var correction=adjustments.detail(ADMIN,month,filter,loc);
+        assertThat(correction.get("originalDeduction")).isEqualTo(task.originalDeduction());
+        assertThat(correction.get("effectiveDeduction")).isEqualTo(task.effectiveDeduction());
+        assertThat(correction.get("score")).isEqualTo(detail.score());
+        // The baseline RD role can see all sources. Narrow its effective issue scope in this rollback-only fixture.
+        assertThat(db.update("""
+            UPDATE t_role_data_scope SET scope_code='SELF' WHERE module_code='ISSUE' AND role_id IN (
+                SELECT role_id FROM t_user_role WHERE user_id=?
+                UNION SELECT dr.role_id FROM t_department_role dr JOIN t_user u ON u.department_id=dr.department_id
+                    WHERE u.id=?)
+            """,USER.id(),USER.id())).isPositive();
+        assertThat(permissions.effectiveScope(USER,"ISSUE")).isNotEqualTo("ALL");
+        var limited=(com.prdmanage.module.performance.review.ReviewEvidenceService.Evidence)
+                evidence.evidence(USER,month,USER.id(),"SUPPORT","2",1,10);
+        assertThat(limited.visibility()).isEqualTo("LIMITED");
+        assertThat(limited.score()).isNull();
+        assertThat(limited.average()).isNull();
+    }
+
     @Test void existingPeriodPreservesItsRuleWhenConfigurationChanges() {
         activate();
+        calendar.set(JANUARY); // Original historical rule; only the active month adopts 008 by default.
         var m=LocalDate.of(2026,12,1);
         reviews.calculate(ADMIN,m,java.util.Map.of("requestId","open-v1"));
         db.update("UPDATE t_review_cutover SET rule_version='unsupported' WHERE id=1");
@@ -124,6 +188,7 @@ class MonthlyReviewIntegrationTest {
     @Test
     void monthlyRevisionsDoNotPublishZeroOnUnknownCoverage() {
         activate();
+        calendar.set(JANUARY); // Keep the pre-008 pending-coverage contract on an isolated historical month.
         var m=LocalDate.of(2026,12,1);
         var first=java.util.Map.of("requestId","calc1");
         var response=reviews.calculate(ADMIN,m,first);
@@ -178,6 +243,7 @@ class MonthlyReviewIntegrationTest {
     @Test
     void validatesFortyOrdersAndIndividualEvidence() {
         activate();
+        calendar.set(JANUARY); // Legacy 103.50 remains a historical result, not the current month's expected score.
         var m=LocalDate.of(2026,12,1);
         db.update("UPDATE t_review_assignment SET role_id=-101 WHERE user_id=?",USER.id());
         db.update("""
@@ -185,7 +251,7 @@ class MonthlyReviewIntegrationTest {
             VALUES(992201,?,'{}','SUCCEEDED','DONE','2026-12-16','2026-12-16')
             """,ADMIN.id());
         for (String type:List.of("BSCM04","COM04","BSAL05","SER01","SER02"))
-            db.update("INSERT INTO t_review_coverage VALUES(?,992201,'2026-12-17','COMPLETE','fixture',null,UTC_TIMESTAMP(3))",type);
+            db.update("INSERT INTO t_review_coverage VALUES(?,992201,'2026-12-31','COMPLETE','fixture',null,UTC_TIMESTAMP(3))",type);
         for (int i=0;i<40;i++) {
             db.update("""
                 INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,plan_on,
@@ -219,16 +285,45 @@ class MonthlyReviewIntegrationTest {
     void permitsPersonalConfirmationWithAnotherPersonPending() {
         activate();
         var m=LocalDate.of(2026,12,1);
+        roles.assign(ADMIN,request("pending-other",null,"1"));
         db.update("INSERT INTO t_review_assignment(user_id,effective_month,role_id,version,changed_by,changed_at) VALUES(?,?,-101,1,?,UTC_TIMESTAMP(3))",ADMIN.id(),m,ADMIN.id());
         reviews.calculate(ADMIN,m,java.util.Map.of("requestId","open"));
-        db.update("UPDATE t_review_sheet SET state='READY',total=100 WHERE user_id=?",ADMIN.id());
+        assertThat(query.sheet(ADMIN,m,USER.id(),"1")).containsEntry("state","PENDING")
+            .containsEntry("roleCode",null).containsEntry("total",null);
+        var ready=query.sheet(ADMIN,m,ADMIN.id(),"1");
+        assertThat(ready).containsEntry("state","READY");
+        assertThat(ready.get("total")).isNotNull();
         var data=new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
             .put("requestId","confirm").put("revision","1").put("version","0").put("selfConfirmation","核对无误");
         calendar.set(JANUARY);
-        feedback.save(ADMIN,m,ADMIN.id(),data);
+        var confirmation=feedback.save(ADMIN,m,ADMIN.id(),data);
         assertThat(query.sheet(ADMIN,m,ADMIN.id(),"1")).containsEntry("selfConfirmation","核对无误");
+        // A later December batch adds an overdue task for the signer. An unchanged replay is legal.
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at)
+            VALUES(992205,?,'{}','SUCCEEDED','DONE','2026-12-20','2026-12-20')
+            """,ADMIN.id());
+        db.update("""
+            INSERT INTO t_oa_field_batch(workflow_type,run_id,support_run_id,origin,dispatch_at,received_at)
+            VALUES('SER01',992205,992205,'INITIAL','2026-12-20','2026-12-20')
+            """);
+        db.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,
+              plan_on,completed_at,completion_field,digest,quality,owner_ids,expected_state)
+            VALUES('SER01','after-sign',90105,992205,'2026-12-20','06任务关闭',
+              '2026-12-18','2026-12-20','TJRQ05D','after-sign','DONE',JSON_ARRAY(?),'VALUE')
+            """,ADMIN.id());
+        db.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=992205");
         assertThatThrownBy(()->reviews.calculate(ADMIN,m,java.util.Map.of("requestId","change","revision","1")))
-            .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.status().value()).isEqualTo(409));
+            .isInstanceOfSatisfying(ApiException.class,e->assertThat(e.status().value()).isEqualTo(409))
+            .hasMessageContaining("已签批");
+        assertThat(db.queryForObject("SELECT revision FROM t_review_period WHERE month=?",Long.class,m)).isOne();
+        assertThat(feedback.save(ADMIN,m,ADMIN.id(),data)).isEqualTo(confirmation);
+        assertThat(db.queryForObject("""
+            SELECT COUNT(*) FROM t_review_input WHERE month=? AND revision=1 AND source_key='after-sign'
+            """,Integer.class,m)).isZero();
+        assertThat(query.sheet(ADMIN,m,ADMIN.id(),"1")).containsEntry("selfConfirmation","核对无误")
+            .containsEntry("total",ready.get("total"));
     }
 
     @Test

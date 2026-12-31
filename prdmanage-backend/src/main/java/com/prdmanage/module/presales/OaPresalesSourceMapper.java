@@ -118,8 +118,29 @@ class OaPresalesSourceMapper implements PresalesSourceHook {
     }
 
     void refreshSupplemental(long id, OaPresalesBatch.Item item) {
-        jdbc.sql("UPDATE t_presales_oa_source SET raw_rows=CAST(? AS JSON) WHERE support_id=? AND raw_rows<>CAST(? AS JSON)")
-                .params(item.rows().toString(), id, item.rows().toString()).update();
+        String rows = item.rows().toString();
+        jdbc.sql("""
+                UPDATE t_presales_oa_source SET raw_rows=CAST(? AS JSON),synced_at=?
+                WHERE support_id=? AND workflow_type=? AND danh=? AND raw_rows<>CAST(? AS JSON)
+                """).params(rows, clock.utcDateTime(), id, item.workflow().name(), item.danh(), rows).update();
+    }
+
+    // Group and apply errors for the same source lines must not become two processed items.
+    boolean failed(long run, OaPresalesBatch.Item item) {
+        return jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM t_presales_oa_sync_failure
+                  WHERE run_id=? AND row_numbers=CAST(? AS JSON))
+                """).params(run, item.numbers().stream().distinct().sorted().toList().toString()).query(Boolean.class).single();
+    }
+
+    void lockFailureRun(long run, PresalesTypes.Workflow workflow) {
+        if (jdbc.sql("""
+                SELECT id FROM t_presales_oa_sync_run
+                WHERE id=? AND workflow_type=? AND status='RUNNING' AND stage='APPLYING'
+                  AND finished_at IS NULL AND batch_error IS NULL FOR UPDATE
+                """).params(run, workflow.name()).query(Long.class).optional().isEmpty()) {
+            throw new IllegalStateException("OA 批次已失效，不能登记失败");
+        }
     }
 
     void applyExtras(long id, Stored before, OaPresalesMerge.Change change, Source source, boolean alreadyUpdated) {

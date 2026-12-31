@@ -19,6 +19,10 @@ public final class ReviewTaskSelection {
         Task numbered(String number) {
             return new Task(sourceType,sourceKey,factId,sourceVersion,label,plannedOn,completedOn,state,reason,owners,overdueDays,number);
         }
+
+        Task explained(String message) {
+            return new Task(sourceType,sourceKey,factId,sourceVersion,label,plannedOn,completedOn,state,message,owners,overdueDays,businessNo);
+        }
     }
 
     /** A shared source stays immutable. Only this employee's sheet sees the decision. */
@@ -38,8 +42,14 @@ public final class ReviewTaskSelection {
 
     static List<ScopedTask> adjusted(List<Task> tasks,Set<Long> users,long user,
                                     Map<ReviewAdjustmentDecision.Key,ReviewAdjustmentDecision> decisions,boolean expectedDates) {
+        return adjusted(tasks,users,user,decisions,expectedDates,false);
+    }
+
+    static List<ScopedTask> adjusted(List<Task> tasks,Set<Long> users,long user,
+                                    Map<ReviewAdjustmentDecision.Key,ReviewAdjustmentDecision> decisions,
+                                    boolean expectedDates,boolean aligned) {
         return scope(tasks,users).stream().map(task -> {
-            if (expectedDates && ReviewOaEvidence.expectedWorkflow(task.sourceType()) && task.overdueDays()==0)
+            if (task.overdueDays()==0 && (aligned || expectedDates && ReviewOaEvidence.expectedWorkflow(task.sourceType())))
                 return ScopedTask.of(task,null);
             var key = new ReviewAdjustmentDecision.Key(user,task.indicator(),task.sourceType(),task.sourceKey());
             return ScopedTask.of(task,decisions.get(key));

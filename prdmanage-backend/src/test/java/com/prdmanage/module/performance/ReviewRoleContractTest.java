@@ -36,6 +36,31 @@ class ReviewRoleContractTest extends ReviewAdjustmentFixture {
         return json.readTree(result.getContentAsByteArray()).path("data");
     }
 
+    @Test void oneHundredTransfersCommitOnceAndRejectAlteredReplay() throws Exception {
+        var body=command("role-008-100");
+        var batch=body.putArray("changes");
+        for(int i=0;i<100;i++) {
+            long id=9657000L+i;
+            db.update("""
+                INSERT INTO t_user(id,user_no,display_name,department_id,status,is_system_admin,password_hash,create_time,update_time)
+                VALUES(?,?,?,9651011,'ACTIVE',0,'locked','2025-01-01','2025-01-01')
+                """,id,"r008-"+id,"角色样本"+i);
+            batch.addObject().put("userId",Long.toString(id)).put("version","0")
+                    .put("roleCode",i%2==0?"SUPPORT_MEMBER":"RD_MEMBER");
+        }
+        var result=send(body,200);
+        assertThat(result.size()).isEqualTo(100);
+        assertThat(send(body,200)).isEqualTo(result);
+        ((ObjectNode)batch.get(99)).put("roleCode","RD_LEAD");
+        send(body,409);
+        assertThat(db.queryForObject("""
+            SELECT COUNT(*) FROM t_review_assignment
+            WHERE user_id BETWEEN 9657000 AND 9657099 AND effective_month='2026-11-01' AND version=1
+            """,Integer.class)).isEqualTo(100);
+        assertThat(db.queryForObject("SELECT role_seq FROM t_review_refresh WHERE month='2026-11-01'",
+                Long.class)).isOne();
+    }
+
     @Test void immediateAssignmentHistoryExplicitCancelAndPermissions() throws Exception {
         assertThat(read(ROLES).size()).isEqualTo(4);
         assertThat(read(HISTORY).path("total").asInt(-1)).isZero();

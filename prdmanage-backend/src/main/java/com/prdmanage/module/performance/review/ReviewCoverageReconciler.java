@@ -14,10 +14,22 @@ public class ReviewCoverageReconciler {
     private final BusinessClock clock;
     private final ReviewAccessPolicy policy;
 
-    public ReviewCoverageReconciler(ReviewCoverageMapper mapper, BusinessClock clock, ReviewAccessPolicy policy) {
+    private final ReviewPeriodMapper periods;
+
+    public ReviewCoverageReconciler(ReviewCoverageMapper mapper, BusinessClock clock, ReviewAccessPolicy policy,
+                                    ReviewPeriodMapper periods) {
         this.mapper = mapper;
         this.clock = clock;
         this.policy = policy;
+        this.periods=periods;
+    }
+
+    boolean uses008(LocalDate cutoff) {
+        var month=cutoff.withDayOfMonth(1);
+        var period=periods.find(month).orElse(null);
+        if (period!=null && ReviewEvaluationContext.uses008(period,period.revision())) return true;
+        return (period==null || !"FROZEN".equals(period.state()))
+                && ReviewEvaluationContext.activeMonth(periods.cutover(),month,clock.businessDate().withDayOfMonth(1));
     }
 
     public static String compare(Map<String,String> expected, Map<String,String> observed, boolean successful) {
@@ -28,19 +40,30 @@ public class ReviewCoverageReconciler {
     }
 
     public Map<String,String> status(LocalDate cutoff) {
+        return status(cutoff,false);
+    }
+
+    public Map<String,String> status(LocalDate cutoff,boolean policy008) {
         var result = new TreeMap<String,String>();
         ReviewOaEvidence.types().forEach(type->result.put(type,"UNKNOWN"));
-        var covered = new HashMap<String,Long>();
+        var covered = new HashMap<String,ReviewCoverageMapper.Coverage>();
         for (var row:mapper.history(cutoff)) {
             result.put(row.type(),row.state());
-            covered.put(row.type(),row.run());
+            covered.put(row.type(),row);
         }
         // A run can finish before its coverage transaction commits. Do not reuse yesterday's
         // or a preceding run's attestation in this window, including after a process crash.
         mapper.latestRuns(cutoff).forEach((type,run)->{
-            long previous = covered.getOrDefault(type,0L);
+            long previous = covered.containsKey(type)?covered.get(type).run():0L;
             if (run.id() >= previous && !run.successful()) result.put(type,"INCOMPLETE");
             else if (run.id() > previous) result.put(type,"UNKNOWN");
+        });
+        // An attestation under another node policy is reusable only for an identical manifest.
+        covered.forEach((type,row)->{
+            if (row.policy008()!=policy008 && "COMPLETE".equals(result.get(type))
+                    && !mapper.observed(type,cutoff,false).equals(mapper.observed(type,cutoff,true))) {
+                result.put(type,"UNKNOWN");
+            }
         });
         return Map.copyOf(result);
     }
@@ -69,7 +92,8 @@ public class ReviewCoverageReconciler {
         var latest = mapper.lockLatest(type,cutoff).orElseThrow(ReviewErrors::missing);
         var actualRun = mapper.latestRuns(cutoff).get(type);
         if (latest!=run || actualRun!=null && actualRun.id()>run) throw ReviewErrors.conflict("请核对最新批次");
-        var actual = mapper.observed(type,cutoff);
+        boolean policy008=uses008(cutoff);
+        var actual = mapper.observed(type,cutoff,policy008);
         if (baselineRef==null || baselineRef.isBlank()) expected = null;
         String state = compare(expected,actual,actualRun!=null && actualRun.id()==run && actualRun.successful());
         var missing = new TreeSet<String>();
@@ -88,6 +112,7 @@ public class ReviewCoverageReconciler {
         var comparison = new Comparison(state,missing,extra,changed);
         String detail = comparison.toString();
         if (detail.length()>14000) detail = "missing="+missing.size()+",extra="+extra.size()+",changed="+changed.size();
+        if (policy008) detail=ReviewCoverageMapper.POLICY_PREFIX+detail;
         mapper.attest(type,run,cutoff,state,baselineRef,detail,clock.utcDateTime());
         return comparison;
     }

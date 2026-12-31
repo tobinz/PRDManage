@@ -34,8 +34,9 @@ public class ReviewRevisionMapper {
         if (role==null) return false;
         List<ScopedTask> scoped;
         if (rules.revised()) {
+            boolean policy008="008".equals(snapshot.marks().path("oaNodePolicy").textValue());
             for (long id:team) personal.computeIfAbsent(id,key -> new Personal(
-                    ReviewTaskSelection.adjusted(snapshot.tasks(),Set.of(key),key,decisions,rules.expectedDates()),
+                    ReviewTaskSelection.adjusted(snapshot.tasks(),Set.of(key),key,decisions,rules.expectedDates(),policy008),
                     new HashMap<>()));
             scoped=personal.get(user).tasks();
         } else {

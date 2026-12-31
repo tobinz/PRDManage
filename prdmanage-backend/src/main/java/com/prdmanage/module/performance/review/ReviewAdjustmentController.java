@@ -54,6 +54,12 @@ public class ReviewAdjustmentController {
         return Result.ok(queries.detail(actor,dates.month(month),query,location));
     }
 
+    @GetMapping("/history/basis")
+    Result<Map<String,Object>> basis(@AuthenticationPrincipal CurrentUser actor,@PathVariable String month,
+            @ModelAttribute Query query,@RequestParam String changeId,@RequestParam String evidenceRevision) {
+        return Result.ok(queries.basis(actor,dates.month(month),query,number(changeId,true),number(evidenceRevision,true)));
+    }
+
     @GetMapping("/history")
     Result<PageResult<Map<String,Object>>> history(@AuthenticationPrincipal CurrentUser actor,@PathVariable String month,
                                                    @ModelAttribute Query query,@ModelAttribute Location location,

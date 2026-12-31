@@ -46,8 +46,18 @@ public class ReviewRefreshStatusService {
         if (state==null) return new Live("WAITING",cutoff,null,null,null,null,"0");
         boolean same=published && Long.valueOf(period.revision()).equals(state.publishedRevision());
         String status=state.state();
-        if ("CURRENT".equals(status) && (!same || !dates.cutoff(month).equals(cutoff)
-                || state.appliedRoleSeq()!=state.roleSeq())) status="WAITING";
+        if ("CURRENT".equals(status)) {
+            if (!same || !dates.cutoff(month).equals(cutoff) || state.appliedRoleSeq()!=state.roleSeq())
+                status="WAITING";
+            else {
+                try {
+                    if (!ReviewEvaluationContext.uses008(period,period.revision())) status="WAITING";
+                } catch (com.prdmanage.common.ApiException invalidBasis) {
+                    return new Live("FAILED",cutoff,state.checkedAt(),state.publishedAt(),state.lastSuccessAt(),
+                            "REVIEW_CONFLICT",Long.toString(state.attemptSeq()));
+                }
+            }
+        }
         return new Live(status,cutoff,state.checkedAt(),same?state.publishedAt():null,
                 state.lastSuccessAt(),state.reasonCode(),Long.toString(state.attemptSeq()));
     }

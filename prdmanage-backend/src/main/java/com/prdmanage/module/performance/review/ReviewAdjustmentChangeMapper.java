@@ -12,6 +12,11 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public class ReviewAdjustmentChangeMapper {
+    // Eligibility is based on the original deduction. A SET to zero must remain reversible.
+    static final String DEDUCTIBLE="""
+            i.state='INCLUDED' AND i.overdue_days>0 AND t.indicator IN ('SUPPORT','RD')
+            AND ((i.source_type='RD_TASK')=(t.indicator='RD'))
+            """;
     private final JdbcClient db;
     private final ObjectMapper json;
 
@@ -26,7 +31,7 @@ public class ReviewAdjustmentChangeMapper {
             SELECT user_id,indicator,source_type,source_key,id,fixed_deduction FROM (
                 SELECT user_id,indicator,source_type,source_key,id,fixed_deduction,
                     ROW_NUMBER() OVER(PARTITION BY user_id,indicator,source_type,source_key ORDER BY to_revision DESC,id DESC) AS pos
-                FROM t_review_adjustment_change WHERE month=? AND to_revision<=? AND source_type IS NOT NULL
+                FROM t_review_adjustment_change WHERE month=? AND to_revision<=? AND operation IN ('SET','RESTORE')
             ) d WHERE pos=1
             """).params(month,revision).query((rs,n)->{
                 var key=new Key(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4));
@@ -43,10 +48,13 @@ public class ReviewAdjustmentChangeMapper {
     TaskValue task(long user,long sheet,String indicator,long inputId) {
         return db.sql("""
             SELECT i.source_type,i.source_key,i.overdue_days,c.fixed_deduction,t.effective_deduction,c.description
-            FROM t_review_task t JOIN t_review_input i ON t.input_id=i.id
-            LEFT JOIN t_review_adjustment_change c ON c.id=t.adjustment_change_id
-            WHERE t.sheet_id=? AND t.indicator=? AND i.id=? AND i.state='INCLUDED' AND i.overdue_days>0
-            """).params(sheet,indicator,inputId).query((rs,n)->new TaskValue(
+            FROM t_review_task t JOIN t_review_sheet s ON s.id=t.sheet_id
+            JOIN t_review_input i ON t.input_id=i.id AND i.month=s.month AND i.revision=s.revision
+            LEFT JOIN t_review_adjustment_change c ON c.id=t.adjustment_change_id AND c.month=s.month
+                AND c.user_id=s.user_id AND c.indicator=t.indicator AND c.to_revision<=s.revision
+                AND c.source_type=i.source_type AND c.source_key=i.source_key
+            WHERE s.user_id=? AND t.sheet_id=? AND t.indicator=? AND i.id=? AND
+            """+DEDUCTIBLE).params(user,sheet,indicator,inputId).query((rs,n)->new TaskValue(
                 new Key(user,indicator,rs.getString(1),rs.getString(2)),inputId,rs.getInt(3),
                 rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6))).optional().orElseThrow(ReviewErrors::missing);
     }

@@ -1,16 +1,22 @@
 package com.prdmanage.module.presales;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.prdmanage.common.BusinessClock;
+import com.prdmanage.module.integration.OaFieldCaptureService;
+import com.prdmanage.module.integration.OaFieldDecoder;
+import com.prdmanage.module.integration.OaFieldRow;
+import com.prdmanage.module.performance.review.ReviewCoverageReconciler;
 import com.prdmanage.module.system.OperationAudit;
 import com.sun.net.httpserver.HttpServer;
 import java.awt.image.BufferedImage;
@@ -27,7 +33,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -68,6 +76,7 @@ class PresalesOaSyncIntegrationTest {
     private static final ObjectMapper FIXTURE_JSON = new ObjectMapper();
     private static final Map<String, JsonNode> LAST_REQUEST = new ConcurrentHashMap<>();
     private static final Map<String, List<JsonNode>> REMOTE = new ConcurrentHashMap<>();
+    private static final Map<String, String> COMPARISON_DATES = new ConcurrentHashMap<>();
     private static HttpServer fixture;
     private static ExecutorService fixtureWorkers;
     private static Path files;
@@ -77,6 +86,9 @@ class PresalesOaSyncIntegrationTest {
     @Autowired ObjectMapper json;
     @Autowired BusinessClock clock;
     @Autowired OaPresalesScheduleAdapter scheduled;
+    @Autowired OaPresalesSyncRunService runs;
+    @Autowired OaFieldCaptureService capture;
+    @SpyBean ReviewCoverageReconciler coverage;
     @SpyBean OperationAudit writes;
     @LocalServerPort int port;
 
@@ -126,9 +138,11 @@ class PresalesOaSyncIntegrationTest {
                 var request = FIXTURE_JSON.readTree(exchange.getRequestBody());
                 String flow = request.path("wftype").asText();
                 LAST_REQUEST.put(flow, request);
-                boolean valid = exchange.getRequestMethod().equals("POST")
-                        && REMOTE.containsKey(flow) && (List.of("COM04", "BSAL05", "SER02").contains(flow)
-                        || "2026-11-27".equals(request.path("date").asText()));
+                boolean validDate = COMPARISON_DATES.containsKey(flow)
+                        ? !request.has("date") || COMPARISON_DATES.get(flow).equals(request.path("date").asText())
+                        : List.of("COM04", "BSAL05", "SER02").contains(flow)
+                            || "2026-11-27".equals(request.path("date").asText());
+                boolean valid = exchange.getRequestMethod().equals("POST") && REMOTE.containsKey(flow) && validDate;
                 var both = gate;
                 if (valid && both != null) {
                     try {
@@ -164,6 +178,7 @@ class PresalesOaSyncIntegrationTest {
         gate = null;
         REMOTE.clear();
         LAST_REQUEST.clear();
+        COMPARISON_DATES.clear();
     }
 
     @AfterAll
@@ -309,6 +324,39 @@ class PresalesOaSyncIntegrationTest {
             assertThat(write("GET", path + "/oa-source" + query, admin, null, 200)).isEqualTo(source);
             assertThat(write("GET", SUPPORT + "/" + manual.path("id").asText() + query, reader, null, 200)).isEqualTo(manual);
             assertThat(runSupported(query, options).path("unchangedCount").asInt()).isOne();
+        }
+    }
+
+    @Test
+    void policy008RecordsTheCorrectCompletionAndReclassifiesRepeatedNumbers() throws Exception {
+        String number="A008-"+tag;
+        for(String[] data:new String[][]{
+            {"COM04","03检查确认","JIHUAWCRQ","TJRQ02"},
+            {"BSAL05","08到货验收","JIHRJDZRQ","TIJSJ"},
+            {"SER01","05E 费用承担部门审批","YUJWCRQ","TJRQ05D"},
+            {"SER02","00归档","YUJWCRQ","TJRQ05"}
+        }) {
+            String flow=data[0],query="?workflowType="+flow;
+            String settings=SALES_SYNC+"/settings"+query;
+            var previous=write("GET",settings,admin,null,200);
+            write("POST",settings,admin,Map.of("enabled",true,"endpointUrl",endpoint(),
+                "startDate","2026-11-27","timeoutSeconds",16,"version",previous.path("version").asText()),200);
+            var row=json.createObjectNode().put("DANH",number).put("SHENQRQ","2026-12-01")
+                .put("RENWUMC","任务").put("RUANJSSNR","安装").put("KEHXQMS","现场").put("KEFXQMS","售前")
+                .put("NODENAME",data[1]).put(data[2],"2026-12-10").put(data[3],"2026-12-12");
+            REMOTE.put(flow,List.of(row));
+            var run=runSupported(query,Map.of("mode","DEFAULT"));
+            assertThat(value("""
+                SELECT CONCAT(f.quality,':',f.completion_field,':',f.plan_on,':',DATE(f.completed_at+INTERVAL 8 HOUR))
+                FROM t_review_observation o JOIN t_review_oa_fact f ON f.id=o.fact_id
+                WHERE o.workflow_type=? AND o.run_id=? AND o.danh=?
+                """,flow,run.path("runId").asText(),number)).isEqualTo("DONE:"+data[3]+":2026-12-10:2026-12-12");
+            REMOTE.put(flow,List.of(row.deepCopy().put("NODENAME",flow.equals("SER02")?"00结束":"01其他")));
+            var second=runSupported(query,Map.of("mode","DEFAULT"));
+            assertThat(value("""
+                SELECT f.quality FROM t_review_observation o JOIN t_review_oa_fact f ON f.id=o.fact_id
+                WHERE o.workflow_type=? AND o.run_id=? AND o.danh=?
+                """,flow,second.path("runId").asText(),number)).isEqualTo("UNASSIGNED");
         }
     }
 
@@ -463,6 +511,33 @@ class PresalesOaSyncIntegrationTest {
     }
 
     @Test
+    void inconsistentVariantsCannotPublishExpectedDate() throws Exception {
+        assertThat(value("SELECT DATABASE()")).isEqualTo(SCHEMA);
+        configureFlow(SALES_SYNC, "SER01");
+        String no = "VARIANT-" + tag;
+        var row = sales(no, tag + "变体对账", "验收员" + tag).put("YUJWCRQ", "2026-12-15")
+                .put("NODENAME", "01其他").put("nodename", "01其他");
+        REMOTE.put("SER01", List.of(row));
+        runSales();
+        String id = byNumber(no).path("id").asText();
+        String trigger = "check_variant_" + tag;
+        jdbc.sql("""
+                CREATE TRIGGER %s BEFORE INSERT ON t_oa_field_variant FOR EACH ROW
+                SET NEW.value_text=IF(NEW.danh_key='%s' AND NEW.field_key='nodename' AND NEW.occurrence_no=2,
+                    CONCAT(NEW.value_text,' '),NEW.value_text)
+                """.formatted(trigger, no)).update();
+        try {
+            REMOTE.put("SER01", List.of(row.deepCopy().put("YUJWCRQ", "2026-12-18")));
+            var result = done(SALES_SYNC, start(SALES_SYNC), "FAILED");
+            assertThat(result.path("batchError").asText()).contains("对账不一致");
+            assertThat(source(id).path("expectedDate").asText()).isEqualTo("2026-12-15");
+            assertThat(support(id).path("expectedCompletionDate").asText()).isEqualTo("2026-12-15");
+        } finally {
+            jdbc.sql("DROP TRIGGER " + trigger).update();
+        }
+    }
+
+    @Test
     void terminalAuditFailureRetriesWithoutPollingOrDoublePromotion() throws Exception {
         configureFlow(SALES_SYNC, "SER01");
         var row = sales("FINAL-" + tag, tag + "终态重试", "验收员" + tag).put("YUJWCRQ", "2026-12-15");
@@ -487,6 +562,12 @@ class PresalesOaSyncIntegrationTest {
             assertThat(failed.await(10, TimeUnit.SECONDS)).isTrue();
             assertThat(retry.await(12, TimeUnit.SECONDS)).isTrue();
             done(SALES_SYNC, run);
+            runs.retryCompletion();
+            verify(AopTestUtils.<ReviewCoverageReconciler>getUltimateTargetObject(coverage))
+                    .finished("SER01", Long.parseLong(run));
+            assertThat(value("SELECT COUNT(*) FROM t_oa_field_ser01 WHERE run_id=?", run)).isEqualTo("1");
+            assertThat(value("SELECT COUNT(*) FROM t_review_observation WHERE workflow_type='SER01' AND run_id=?", run))
+                    .isEqualTo("1");
             assertThat(source(id).path("expectedDate").asText()).isEqualTo("2026-12-18");
             assertThat(support(id).path("version").asLong()).isEqualTo(original.path("version").asLong() + 1);
             assertThat(value("SELECT COUNT(*) FROM t_operation_log WHERE target_id=? AND action='OA_EXPECTED_DATE' "
@@ -524,7 +605,7 @@ class PresalesOaSyncIntegrationTest {
                 assertThat(paused.await(10, TimeUnit.SECONDS)).isTrue();
                 assertThat(support(id).path("expectedCompletionDate").asText()).isEqualTo("2026-12-15");
                 if (recovery) {
-                    com.prdmanage.module.issue.OaSyncRunMapper.forPresales(jdbc, clock, json).recover();
+                    runs.recover();
                 } else {
                     write("POST", SALES_SYNC + "/runs/" + run + "/cancel", admin, null, 200);
                 }
@@ -534,6 +615,8 @@ class PresalesOaSyncIntegrationTest {
             done(SALES_SYNC, run, "FAILED");
             interrupted = run;
             reset(target);
+            assertThat(value("SELECT raw_row_count FROM t_presales_oa_sync_run WHERE id=?", run)).isEqualTo("2");
+            assertThat(value("SELECT source_line FROM t_oa_field_ser01 WHERE run_id=?", run)).isEqualTo("1");
             assertThat(source(id).path("expectedDate").asText()).isEqualTo("2026-12-15");
             assertThat(support(id).path("version")).isEqualTo(original.path("version"));
             assertThat(value("SELECT COUNT(*) FROM t_operation_log WHERE target_id=? AND action='OA_EXPECTED_DATE' "
@@ -1047,13 +1130,546 @@ class PresalesOaSyncIntegrationTest {
         }
     }
 
+    @Test
+    void fourWorkflowBatchesPreserveOriginalRowsAndRequestDates() throws Exception {
+        Path samples = Path.of("specs/009-audit-oa-fields/e2e/fields-009.json");
+        if (!Files.isRegularFile(samples)) samples = Path.of("..").resolve(samples);
+        JsonNode expected = json.readTree(Files.readAllBytes(samples));
+        String number = "FIELDS-" + tag;
+        String previousRun = null;
+        for (String flow : List.of("COM04", "BSAL05", "SER01", "SER02")) {
+            String query = "?workflowType=" + flow;
+            String settings = SALES_SYNC + "/settings" + query;
+            var stored = write("GET", settings, admin, null, 200);
+            write("POST", settings, admin, Map.of("enabled", true, "endpointUrl", endpoint(),
+                    "startDate", "2026-11-27", "timeoutSeconds", 16, "version", stored.path("version").asText()), 200);
+            var fields = expected.required(flow);
+            var row = json.createObjectNode();
+            fields.forEach(field -> row.set(field.required("key").asText(), field.required("value")));
+            row.put("danh", number);
+            REMOTE.put(flow, List.of(row, row.deepCopy()));
+            var input = switch (flow) {
+                case "SER01" -> Map.of("mode", "DEFAULT");
+                case "BSAL05" -> Map.of("mode", "INCREMENTAL", "startDate", "2026-12-02");
+                default -> Map.of("mode", "FULL");
+            };
+            var result = runSupported(query, input);
+            String run = result.required("runId").asText();
+            assertThat(result.required("rawRowCount").asInt()).isEqualTo(2);
+            assertThat(result.required("processedCount").asInt()).isOne();
+            String id = value("SELECT support_id FROM t_presales_oa_source WHERE workflow_type=? AND danh=?", flow, number);
+            String batches = SUPPORT + "/" + id + "/oa-source/batches";
+            var list = write("GET", batches + query, reader, null, 200);
+            assertThat(list.required("total").asInt()).isOne();
+            var summary = list.required("items").required(0);
+            assertThat(summary.required("workflowType").asText()).isEqualTo(flow);
+            assertThat(summary.required("runId").textValue()).isEqualTo(run);
+            assertThat(summary.required("origin").asText()).isEqualTo("MANUAL");
+            assertThat(summary.required("rowCount").asInt()).isEqualTo(2);
+            var request = LAST_REQUEST.get(flow);
+            boolean dated = !"FULL".equals(input.get("mode"));
+            assertThat(request.has("date")).isEqualTo(dated);
+            assertThat(summary.required("dateProvided").asBoolean()).isEqualTo(dated);
+            if (dated) {
+                assertThat(summary.required("requestDate").textValue()).isEqualTo(input.getOrDefault("startDate", "2026-11-27"));
+                assertThat(summary.get("requestDate")).isEqualTo(request.get("date"));
+            } else assertThat(summary.required("requestDate").isNull()).isTrue();
+            String detail = batches + "/" + run + "/rows";
+            var page = write("GET", detail + query, reader, null, 200);
+            assertThat(page.required("total").asInt()).isEqualTo(2);
+            assertThat(page.required("nodeCheck").isNull()).isTrue();
+            for (int i = 0; i < 2; i++) {
+                var line = page.required("items").required(i);
+                assertThat(line.required("sourceLine").asInt()).isEqualTo(i + 1);
+                assertThat(line.required("detailNo").asInt()).isEqualTo(i + 1);
+                var values = line.required("fields");
+                assertThat(values.size()).isEqualTo(fields.size());
+                for (int col = 0; col < fields.size(); col++) {
+                    String key = fields.get(col).required("key").asText();
+                    var field = values.required(col);
+                    assertThat(field.required("key").asText()).isEqualTo(key);
+                    assertThat(field.required("kind").asText()).isEqualTo("STRING");
+                    assertThat(field.required("value")).as("%s %s", flow, key).isEqualTo(row.get(key));
+                }
+            }
+            write("GET", detail + "?workflowType=" + ("COM04".equals(flow) ? "SER01" : "COM04"), reader, null, 404);
+            if (previousRun != null) write("GET", batches + "/" + previousRun + "/rows" + query, reader, null, 404);
+            previousRun = run;
+        }
+        assertThat(value("SELECT COUNT(*) FROM t_presales_oa_source WHERE danh=?", number)).isEqualTo("4");
+    }
+
+    private static final String INITIAL = ISSUE_SYNC + "/field-initialization";
+    private static final List<String> COMPARISON_FLOWS = List.of("COM04", "SER01", "BSAL05", "BSCM04", "SER02");
+
+    @Test
+    void numericSourceKeysDoNotMergeAndConflictEvidenceSurvivesMysql() throws Exception {
+        configureFlow(SALES_SYNC, "SER01");
+        String prefix = "12345678901234567890" + Integer.toUnsignedString(tag.hashCode());
+        String a = prefix + ".01", b = prefix + ".02";
+        var first = new java.math.BigDecimal(a);
+        var second = new java.math.BigDecimal(b);
+        assertThat(first.doubleValue()).isEqualTo(second.doubleValue());
+        var base = comparisonRow("SER01","DEC",false);
+        var conflict = base.deepCopy().put("DANH", "ERR-" + tag).put("KEHMC",first).put("kehmc",second);
+        REMOTE.put("SER01", List.of(base.deepCopy().put("DANH",first).put("NODENAME",first).put("nodename",second),
+                base.deepCopy().put("DANH",second), conflict));
+        var batch = done(SALES_SYNC, start(SALES_SYNC), "PARTIAL_FAILED");
+        String run = batch.get("runId").asText();
+        assertThat(batch.required("createdCount").asInt()).isEqualTo(2);
+        assertThat(batch.required("failedCount").asInt()).isOne();
+        assertThat(jdbc.sql("""
+                SELECT danh FROM t_oa_field_ser01 WHERE run_id=? AND danh=danh_key AND danh_kind='NUMBER'
+                ORDER BY source_line
+                """).param(run).query(String.class).list()).containsExactly(a,b);
+        assertThat(value("""
+                SELECT f.quality FROM t_review_observation o JOIN t_review_oa_fact f ON f.id=o.fact_id
+                WHERE o.workflow_type='SER01' AND o.run_id=? AND o.danh=? AND f.node_name IS NULL
+                """,run,a)).isEqualTo("CONFLICT");
+        assertThat(jdbc.sql("""
+                SELECT value_text FROM t_oa_field_variant WHERE workflow_type='SER01' AND run_id=?
+                AND field_key='nodename' AND value_kind='NUMBER' ORDER BY occurrence_no
+                """).param(run).query(String.class).list()).containsExactly(a,b);
+        JsonNode raw = json.readTree(value("SELECT raw_rows FROM t_presales_oa_sync_failure WHERE run_id=?",run)).get(0);
+        assertThat(raw.path("KEHMC").asText()).isEqualTo(a);
+        assertThat(raw.path("kehmc").asText()).isEqualTo(b);
+    }
+
+    @Test
+    void initialSupportRecoveryCommitsOnceAndDoesNotPublishDates() throws Exception {
+        assertThat(value("SELECT DATABASE()")).isEqualTo(SCHEMA);
+        for (String flow : List.of("COM04","SER01","BSAL05","SER02")) {
+            String path = comparisonSettings(flow);
+            var old = write("GET", path, admin, null, 200);
+            var before = jdbc.sql("SELECT * FROM t_oa_field_init WHERE workflow_type=?").param(flow).query().singleRow();
+            assertThat(before.get("state")).isNotEqualTo("RUNNING");
+            try {
+                COMPARISON_DATES.put(flow, "2026-11-27");
+                write("POST", path, admin, Map.of("enabled",true,"endpointUrl",endpoint(),"startDate","2026-11-27",
+                        "timeoutSeconds",16,"version",old.required("version").asText()), 200);
+                jdbc.sql("""
+                        UPDATE t_oa_field_init SET state='NEW',version=0,last_run_id=NULL,reason_code=NULL
+                        WHERE workflow_type=?
+                        """).param(flow).update();
+                REMOTE.put(flow, List.of(comparisonRow(flow, "RESTART", false)));
+                var daily = comparisonManual(flow, "SUCCEEDED");
+                String number = "A14-" + tag + flow + "RESTART";
+                var original = comparisonSnapshot(flow, daily.required("runId").asText(), "RESTART");
+                REMOTE.put(flow, List.of(comparisonRow(flow, "RESTART", true)));
+                long run = interruptInitial(flow);
+                assertRecovered(flow, run, number);
+                if (flow.startsWith("SER")) {
+                    assertThat(value("SELECT expected_completion_date FROM t_presales_support WHERE support_no=?", number))
+                            .isEqualTo(original.get("expected_completion_date").toString()).isEqualTo("2026-12-09");
+                }
+                var later = comparisonManual(flow, "SUCCEEDED");
+                assertThat(value("SELECT COUNT(*) FROM t_oa_field_document WHERE workflow_type=? AND run_id=? AND danh_key=?",
+                        flow,later.required("runId").asLong(),number)).isEqualTo("1");
+                assertThat(value("SELECT version FROM t_oa_field_init WHERE workflow_type=?", flow)).isEqualTo("2");
+            } finally {
+                jdbc.sql("""
+                        UPDATE t_oa_field_init SET state=?,version=?,last_run_id=?,updated_by=?,updated_at=?,reason_code=?
+                        WHERE workflow_type=?
+                        """).params(before.get("state"),before.get("version"),before.get("last_run_id"),before.get("updated_by"),
+                        before.get("updated_at"),before.get("reason_code"),flow).update();
+                jdbc.sql("""
+                        UPDATE t_presales_oa_sync_config SET enabled=?,endpoint_url=?,start_date=?,timeout_seconds=?,version=?
+                        WHERE workflow_type=?
+                        """).params(old.get("enabled").asBoolean(),old.get("endpointUrl").asText(),old.get("startDate").asText(),
+                        old.get("timeoutSeconds").asInt(),old.get("version").asLong(),flow).update();
+            }
+        }
+    }
+
+    private long interruptInitial(String flow) throws Exception {
+        var rolledBack = new CountDownLatch(1);
+        ReviewCoverageReconciler target = AopTestUtils.getUltimateTargetObject(coverage);
+        // Roll back only the terminal transaction. The committed document survives as it would on restart.
+        doAnswer(call -> {
+            if (Thread.currentThread().getName().startsWith("oa-support-sync-")) {
+                rolledBack.countDown();
+                throw new DataAccessResourceFailureException("模拟终态提交前进程中断");
+            }
+            return call.callRealMethod();
+        }).when(target).finished(eq(flow), org.mockito.ArgumentMatchers.anyLong());
+        try {
+            var versions = json.createObjectNode();
+            COMPARISON_FLOWS.forEach(type -> versions.put(type, type.equals(flow) ? "0" : "9999999"));
+            write("POST", INITIAL, admin, Map.of("versions", versions), 202);
+            assertThat(rolledBack.await(12,TimeUnit.SECONDS)).isTrue();
+            synchronized (runs) {
+                long id = Long.parseLong(value("""
+                        SELECT last_run_id FROM t_oa_field_init WHERE workflow_type=? AND state='RUNNING' AND version=1
+                        """,flow));
+                assertThat(LAST_REQUEST.remove(flow)).isEqualTo(json.createObjectNode().put("wftype",flow));
+                org.mockito.Mockito.clearInvocations(target);
+                runs.recover();
+                runs.recover();
+                runs.retryCompletion();
+                verify(target).finished(flow,id);
+                assertThat(LAST_REQUEST).doesNotContainKey(flow);
+                return id;
+            }
+        } finally {
+            reset(target);
+        }
+    }
+
+    private void assertRecovered(String flow, long run, String number) {
+        assertThat(value("""
+                SELECT CONCAT(i.state,'/',i.version,'/',i.reason_code,'/',r.status,'/',b.origin)
+                FROM t_oa_field_init i JOIN t_oa_field_batch b ON b.workflow_type=i.workflow_type AND b.run_id=i.last_run_id
+                JOIN t_presales_oa_sync_run r ON b.support_run_id=r.id WHERE i.workflow_type=? AND i.last_run_id=?
+                """, flow,run)).isEqualTo("RETRYABLE/2/INTERRUPTED/FAILED/INITIAL");
+        assertThat(value("SELECT state FROM t_review_coverage WHERE workflow_type=? AND run_id=?", flow, run))
+                .isEqualTo("INCOMPLETE");
+        assertThat(value("SELECT COUNT(*) FROM " + com.prdmanage.module.integration.OaFieldCatalog.table(flow)
+                + " WHERE run_id=? AND danh_key=? AND source_line=1",run,number)).isEqualTo("1");
+        assertThat(value("SELECT COUNT(*) FROM t_operation_log WHERE action='OA_EXPECTED_DATE' AND change_summary->>'$.runId'=?",
+                Long.toString(run))).isEqualTo("0");
+    }
+
+    @Test
+    void initialAndManualBatchesMatchAcrossAllFiveFlows() throws Exception {
+        assertThat(value("SELECT DATABASE()")).isEqualTo(SCHEMA);
+        var saved = jdbc.sql("SELECT * FROM t_oa_field_init ORDER BY workflow_type").query().listOfRows();
+        assertThat(saved).hasSize(5).noneMatch(row -> "RUNNING".equals(row.get("state")));
+        var original = new LinkedHashMap<String, JsonNode>();
+        var configured = new LinkedHashMap<String, JsonNode>();
+        try {
+            jdbc.sql("""
+                UPDATE t_oa_field_init SET state='NEW',version=0,last_run_id=NULL,updated_by=NULL,
+                    updated_at=NULL,reason_code=NULL
+                """).update();
+            for (String flow : COMPARISON_FLOWS) {
+                String path = comparisonSettings(flow);
+                var before = write("GET", path, admin, null, 200);
+                original.put(flow, before);
+                String date = "2026-11-" + (21 + original.size());
+                COMPARISON_DATES.put(flow, date);
+                var body = json.createObjectNode().put("enabled", true).put("endpointUrl", endpoint())
+                        .put("startDate", date).put("timeoutSeconds", 16).put("version", before.required("version").asText());
+                if ("BSCM04".equals(flow)) body.set("priorityItemId", before.required("priorityItemId"));
+                write("POST", path, admin, body, 200);
+                configured.put(flow, write("GET", path, admin, null, 200));
+                // Two matched pairs per round. Only the synthetic primary numbers differ.
+                var baseline = new ArrayList<JsonNode>();
+                for (String pair : List.of("PI", "PM", "SI", "SM")) {
+                    baseline.add(comparisonRow(flow, pair + "C", false));
+                    baseline.add(comparisonRow(flow, pair + "U", false));
+                }
+                REMOTE.put(flow, baseline);
+                assertThat(comparisonManual(flow, "SUCCEEDED").required("createdCount").asInt()).isEqualTo(8);
+            }
+            for (boolean partial : List.of(true, false)) {
+                String round = partial ? "P" : "S";
+                String status = partial ? "PARTIAL_FAILED" : "SUCCEEDED";
+                LAST_REQUEST.clear();
+                for (String flow : COMPARISON_FLOWS) {
+                    REMOTE.put(flow, comparisonResponse(flow, round + "I", partial));
+                }
+                var progress = launchAndAwaitComparison();
+                assertThat(progress.required("complete").asBoolean()).isEqualTo(!partial);
+                assertThat(progress.required("items")).hasSize(5);
+                for (var item : progress.required("items")) {
+                    String flow = item.required("workflowType").asText();
+                    assertThat(LAST_REQUEST.get(flow)).isEqualTo(json.createObjectNode().put("wftype", flow));
+                    assertThat(item.required("state").asText()).as("%s %s", flow, item)
+                            .isEqualTo(partial ? "RETRYABLE" : "SUCCEEDED");
+                    assertThat(item.required("runStatus").asText()).isEqualTo(status);
+                    assertThat(item.required("capturedRowCount").asInt()).isEqualTo(3);
+                    String run = item.required("runId").asText();
+                    boolean issue = "BSCM04".equals(flow);
+                    var first = write("GET", (issue ? ISSUE_SYNC : SALES_SYNC) + "/runs/" + run
+                            + (issue ? "" : "?workflowType=" + flow), admin, null, 200);
+                    REMOTE.put(flow, comparisonResponse(flow, round + "M", partial));
+                    var daily = comparisonManual(flow, status);
+                    assertThat(LAST_REQUEST.get(flow)).isEqualTo(json.createObjectNode().put("wftype", flow)
+                            .put("date", COMPARISON_DATES.get(flow)));
+                    assertThat(first.required("createdCount").asInt()).isOne();
+                    assertThat(first.required("updatedCount").asInt()).isOne();
+                    assertThat(first.required("unchangedCount").asInt()).isOne();
+                    assertThat(first.required("failedCount").asInt()).isEqualTo(partial ? 1 : 0);
+                    for (String key : List.of("status", "rawRowCount", "totalCount", "processedCount", "createdCount",
+                            "updatedCount", "unchangedCount", "failedCount", "pendingCount")) {
+                        assertThat(daily.required(key)).as("%s %s %s", flow, round, key).isEqualTo(first.required(key));
+                    }
+                    String manualRun = daily.required("runId").asText();
+                    assertThat(value("SELECT origin FROM t_oa_field_batch WHERE workflow_type=? AND run_id=? AND request_date IS NULL",
+                            flow, run)).isEqualTo("INITIAL");
+                    assertThat(value("SELECT origin FROM t_oa_field_batch WHERE workflow_type=? AND run_id=? AND request_date=?",
+                            flow, manualRun, COMPARISON_DATES.get(flow))).isEqualTo("MANUAL");
+                    for (String kind : List.of("C", "U", "N")) {
+                        var initial = comparisonSnapshot(flow, run, round + "I" + kind);
+                        assertThat(comparisonSnapshot(flow, manualRun, round + "M" + kind))
+                                .as("%s %s %s", flow, round, kind).isEqualTo(initial);
+                    }
+                    assertThat(write("GET", comparisonSettings(flow), admin, null, 200)).isEqualTo(configured.get(flow));
+                }
+            }
+        } finally {
+            COMPARISON_DATES.clear();
+            // Restore the isolated fixture exactly, including disabled settings whose old URL is not on this allowlist.
+            for (var entry : original.entrySet()) {
+                var old = entry.getValue();
+                String flow = entry.getKey();
+                String target = "BSCM04".equals(flow) ? "t_oa_sync_config" : "t_presales_oa_sync_config";
+                String where = "BSCM04".equals(flow) ? "id=1" : "workflow_type=?";
+                var restore = jdbc.sql("UPDATE " + target
+                        + " SET enabled=?,endpoint_url=?,start_date=?,timeout_seconds=?,version=? WHERE " + where)
+                        .params(old.required("enabled").asBoolean(), old.required("endpointUrl").asText(),
+                                old.required("startDate").asText(), old.required("timeoutSeconds").asInt(),
+                                old.required("version").asLong());
+                if (!"BSCM04".equals(flow)) restore.param(flow);
+                restore.update();
+            }
+            for (var row : saved) {
+                jdbc.sql("""
+                    UPDATE t_oa_field_init SET state=?,version=?,last_run_id=?,updated_by=?,updated_at=?,reason_code=?
+                    WHERE workflow_type=?
+                    """).params(row.get("state"), row.get("version"), row.get("last_run_id"), row.get("updated_by"),
+                        row.get("updated_at"), row.get("reason_code"), row.get("workflow_type")).update();
+            }
+        }
+    }
+
+    private String comparisonSettings(String flow) {
+        return "BSCM04".equals(flow) ? ISSUE_SYNC + "/settings" : SALES_SYNC + "/settings?workflowType=" + flow;
+    }
+
+    private JsonNode comparisonManual(String flow, String status) throws Exception {
+        return "BSCM04".equals(flow) ? done(ISSUE_SYNC, start(ISSUE_SYNC), status)
+                : runSupported("?workflowType=" + flow, Map.of("mode", "DEFAULT"), status);
+    }
+
+    private JsonNode launchAndAwaitComparison() throws Exception {
+        var request = json.createObjectNode();
+        var versions = request.putObject("versions");
+        for (var item : write("GET", INITIAL, admin, null, 200).required("items")) {
+            versions.put(item.required("workflowType").asText(), item.required("version").asText());
+        }
+        write("POST", INITIAL, admin, request, 202);
+        for (int i = 0; i < 300; i++) {
+            var result = write("GET", INITIAL, admin, null, 200);
+            boolean running = false;
+            for (var item : result.required("items")) running |= "RUNNING".equals(item.required("state").asText());
+            if (!running) return result;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("首次全量对照未按时结束");
+    }
+
+    private List<JsonNode> comparisonResponse(String flow, String pair, boolean partial) {
+        var response = new ArrayList<JsonNode>();
+        response.add(comparisonRow(flow, pair + "C", true));
+        response.add(comparisonRow(flow, pair + "U", false));
+        response.add(comparisonRow(flow, pair + "N", false));
+        if (partial) response.add(comparisonRow(flow, pair + "F", false).put("DANH", ""));
+        return response;
+    }
+
+    private ObjectNode comparisonRow(String flow, String key, boolean changed) {
+        String owner = "ps-admin-" + tag;
+        String customer = "对照馆" + flow + tag;
+        String title = changed ? "变更后的任务" : "原始任务";
+        var row = json.createObjectNode().put("DANH", "A14-" + tag + flow + key).put("SHENQRQ", "2026-12-01")
+                .put("SHENQR", owner).put("LIUCZT", "未归档");
+        String planned = changed ? "2026-12-10" : "2026-12-09";
+        return switch (flow) {
+            case "COM04" -> row.put("NODENAME", "02任务确认与处理").put("ZERENREN", owner)
+                    .put("RENWUMC", title).put("RENWUMS", title).put("JIHUAWCRQ", planned);
+            case "BSAL05" -> row.put("NODENAME", "06软件处理").put("RUANJFZR", owner)
+                    .put("KEHUMC", customer).put("RUANJSSNR", title).put("JIHRJDZRQ", planned);
+            case "SER01" -> row.put("NODENAME", "05D工程师处理（图书）").put("RENWCLR", owner)
+                    .put("KEHMC", customer).put("KEFXQMS", title).put("YUJWCRQ", planned);
+            case "SER02" -> row.put("NODENAME", "05工程师现场处理").put("FUWRY", owner)
+                    .put("YONGHMC", customer).put("KEHXQMS", title).put("YUJWCRQ", planned);
+            case "BSCM04" -> row.put("NODENAME", "04问题处理").put("WENTCLGCS", owner).put("RENWULX", "问题")
+                    .put("KEHMC", customer).put("XIANGXMS", title).put("YUJWCRQ", planned);
+            default -> throw new AssertionError(flow);
+        };
+    }
+
+    private Map<String, Object> comparisonSnapshot(String flow, String run, String key) {
+        boolean issue = "BSCM04".equals(flow);
+        String number = "A14-" + tag + flow + key;
+        var row = jdbc.sql("""
+            SELECT s.title,s.status,s.version,s.proposed_by,s.proposed_on,s.customer_id,
+                   s.expected_completion_date,s.actual_completion_date,s.%s AS content,s.solution_html,
+                   f.node_name,f.applied_on,f.plan_on,f.completed_at,f.completion_field,f.quality,
+                   f.expected_state,CAST(f.owner_ids AS CHAR) AS owners,f.source_title
+            FROM t_review_observation o JOIN t_review_oa_fact f ON f.id=o.fact_id
+            JOIN %s s ON s.id=f.source_id AND s.%s=o.danh
+            WHERE o.workflow_type=? AND o.run_id=? AND o.danh=?
+            """.formatted(issue ? "problem_html" : "requirement_html", issue ? "t_issue" : "t_presales_support",
+                        issue ? "issue_no" : "support_no")).params(flow, run, number).query().singleRow();
+        var result = new LinkedHashMap<>(row);
+        result.replaceAll((column, value) -> value instanceof String text ? text.replace(number, "A14") : value);
+        return result;
+    }
+
+    @Test
+    void historicalSubmissionOnlyPreservesObservationAndRejectsLateWrites() throws Exception {
+        configureFlow(SALES_SYNC, "SER01");
+        String number = "HISTORY-009-" + tag;
+        var row = sales(number, "历史日期" + tag, "验收员" + tag).put("NODENAME", "06任务关闭")
+                .put("YUJWCRQ", "2026-12-15").put("TJRQ05D", "2026-12-17 10:00:00")
+                .put("TJRQ05", "2026-12-16 08:00:00");
+        REMOTE.put("SER01", List.of(row));
+        long first = runSales().required("runId").asLong();
+        String id = byNumber(number).required("id").asText();
+        var newer = row.deepCopy().put("TJRQ05", "2026-12-16 09:00:00");
+        REMOTE.put("SER01", List.of(newer));
+        var result = runSales();
+        long second = result.required("runId").asLong();
+        assertThat(result.required("unchangedCount").asInt()).isOne();
+        var old = OaFieldDecoder.decode(json, "SER01", json.writeValueAsBytes(Map.of("code", "0", "data", List.of(row))));
+        var lines = OaFieldRow.forDocument(old.rows(), List.of(1));
+        assertThat(capture.already("SER01", first, number, lines, false)).isTrue();
+        assertThatThrownBy(() -> capture.already("SER01", first, number, lines, true))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("批次已失效");
+        REMOTE.put("SER01", List.of());
+        var empty = runSales();
+        assertThat(empty.required("rawRowCount").asInt()).isZero();
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_batch WHERE workflow_type='SER01' AND run_id=? "
+                + "AND received_at IS NOT NULL", empty.required("runId").asLong())).isEqualTo("1");
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_ser01 WHERE run_id=?", empty.required("runId").asLong()))
+                .isEqualTo("0");
+        assertThat(value("SELECT tjrq05 FROM t_oa_field_ser01 WHERE run_id=?", first)).isEqualTo(row.get("TJRQ05").asText());
+        assertThat(value("SELECT tjrq05 FROM t_oa_field_ser01 WHERE run_id=?", second)).isEqualTo(newer.get("TJRQ05").asText());
+        assertThat(value("SELECT CONCAT(COUNT(*), '/', COUNT(DISTINCT fact_id)) FROM t_review_observation "
+                + "WHERE workflow_type='SER01' AND danh=?", number)).isEqualTo("2/1");
+        assertThat(source(id).required("expectedDate").asText()).isEqualTo("2026-12-15");
+    }
+
+    @Test
+    void partialBatchCountsOnlyCommittedSourceLines() throws Exception {
+        configureFlow(SALES_SYNC, "SER01");
+        String number = "PARTIAL-009-" + tag;
+        var valid = sales(number, "隔离样本" + tag, "验收员" + tag);
+        valid.remove("YUJWCRQ");
+        REMOTE.put("SER01", List.of(valid, valid.deepCopy().put("DANH", ""), valid.deepCopy()));
+        var result = done(SALES_SYNC, start(SALES_SYNC), "PARTIAL_FAILED");
+        String run = result.required("runId").asText();
+        assertThat(result.required("rawRowCount").asInt()).isEqualTo(3);
+        assertThat(result.required("processedCount").asInt()).isEqualTo(2);
+        assertThat(result.required("failedCount").asInt()).isOne();
+        runs.retryCompletion();
+        verify(AopTestUtils.<ReviewCoverageReconciler>getUltimateTargetObject(coverage))
+                .finished("SER01", Long.parseLong(run));
+        assertThat(value("SELECT state FROM t_review_coverage WHERE workflow_type='SER01' AND run_id=?", run))
+                .isEqualTo("INCOMPLETE");
+        String batches = SUPPORT + "/" + byNumber(number).required("id").asText() + "/oa-source/batches";
+        var summary = write("GET", batches + "?workflowType=SER01", reader, null, 200).required("items").required(0);
+        assertThat(summary.required("status").asText()).isEqualTo("PARTIAL_FAILED");
+        assertThat(summary.required("rowCount").asInt()).isEqualTo(2);
+        var page = write("GET", batches + "/" + run + "/rows?workflowType=SER01", reader, null, 200);
+        assertThat(page.required("total").asInt()).isEqualTo(2);
+        for (int i = 0; i < 2; i++) {
+            var line = page.required("items").required(i);
+            assertThat(line.required("sourceLine").asInt()).isEqualTo(1 + 2 * i);
+            assertThat(line.required("detailNo").asInt()).isEqualTo(i + 1);
+            var missing = line.required("fields").required(14);
+            assertThat(missing.required("key").asText()).isEqualTo("yujwcrq");
+            assertThat(missing.required("kind").asText()).isEqualTo("MISSING");
+            assertThat(missing.required("value").isNull()).isTrue();
+        }
+        assertThat(value("SELECT COUNT(*) FROM t_oa_field_ser01 WHERE run_id=? AND yujwcrq_kind='MISSING'", run))
+                .isEqualTo("2");
+    }
+
+    @Test
+    void legacySourcesHaveNoInventedFieldHistory() throws Exception {
+        String number = "OLD-009-" + tag;
+        jdbc.sql("""
+                INSERT INTO t_presales_support(workflow_type,support_no,title,status,proposed_by,proposed_on,
+                    requirement_html,create_time,update_time)
+                VALUES ('SER01',?,?,'UNASSIGNED',?,?,'<p>旧资料</p>',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+                """).params(number, number, readerId, clock.businessDate()).update();
+        String id = value("SELECT id FROM t_presales_support WHERE support_no=?", number);
+        jdbc.sql("""
+                INSERT INTO t_presales_oa_source(support_id,danh,raw_rows,synced_at,content_hash,applied_values)
+                VALUES (?,?,JSON_ARRAY(JSON_OBJECT('DANH',?)),UTC_TIMESTAMP(3),REPEAT('0',64),JSON_OBJECT())
+                """).params(id, number, number).update();
+        String batches = SUPPORT + "/" + id + "/oa-source/batches";
+        var page = write("GET", batches + "?workflowType=SER01", reader, null, 200);
+        assertThat(page.required("total").asInt()).isZero();
+        assertThat(page.required("items").size()).isZero();
+        write("GET", batches + "/1/rows?workflowType=SER01", reader, null, 404);
+    }
+
+    @Test
+    void separatesServiceRawValuesFromAppliedDatesAndMergedText() throws Exception {
+        String number = "SERVICE-009-" + tag;
+        String owner = "未匹配处理人" + tag;
+        assertThat(value("SELECT COUNT(*) FROM t_user WHERE display_name=?", owner)).isEqualTo("0");
+        for (String flow : List.of("SER01", "SER02")) {
+            boolean beforeSale = "SER01".equals(flow);
+            String query = "?workflowType=" + flow;
+            String settings = SALES_SYNC + "/settings" + query;
+            var stored = write("GET", settings, admin, null, 200);
+            write("POST", settings, admin, Map.of("enabled", true, "endpointUrl", endpoint(),
+                    "startDate", "2026-11-27", "timeoutSeconds", 16, "version", stored.path("version").asText()), 200);
+            var raw = json.createObjectNode().put("DANH", number).put("SHENQRQ", "2026-12-01")
+                    .put("QICR", "起草甲").put("SHENQR", "申请乙（来源备注）")
+                    .put(beforeSale ? "RENWCLR" : "FUWRY", owner)
+                    .put(beforeSale ? "KEHMC" : "YONGHMC", "隔离馆" + tag)
+                    .put(beforeSale ? "KEFXQMS" : "KEHXQMS", "区分原文与核算依据")
+                    .put("NODENAME", beforeSale ? "06任务关闭" : "08任务关闭审批")
+                    .put("LIUCZT", "已归档").put("GUIDRQ", "2026-12-20").put("TJRQ05", "2026-12-17 12:34:56.123");
+            if (beforeSale) raw.put("TJRQ05D", "2026-12-18 14:15:16.456").put("BAOGAO1", "  售前报告原文  ");
+            else raw.put("GONGCSCL", "  工程师处理\n记录  ").put("YJ", "  意见原文  ").put("WEIHZJ1", "  售后报告  ");
+
+            for (String state : List.of("VALUE", "CARRIED", "INVALID", "PARTIAL", "CLEARED")) {
+                var row = raw.deepCopy();
+                switch (state) {
+                    case "VALUE" -> row.put("YUJWCRQ", "2026-12-12");
+                    case "INVALID" -> row.put("YUJWCRQ", "2026-02-30");
+                    case "PARTIAL" -> row.put("YUJWCRQ", "2026-12-14");
+                    case "CLEARED" -> row.putNull("YUJWCRQ");
+                }
+                boolean partial = "PARTIAL".equals(state);
+                REMOTE.put(flow, partial ? List.of(row, row.deepCopy().put("DANH", "")) : List.of(row));
+                var result = runSupported(query, Map.of("mode", "DEFAULT"), partial ? "PARTIAL_FAILED" : "SUCCEEDED");
+                String id = value("SELECT support_id FROM t_presales_oa_source WHERE workflow_type=? AND danh=?", flow, number);
+                String base = SUPPORT + "/" + id;
+                var detail = write("GET", base + query, admin, null, 200);
+                String applied = "CLEARED".equals(state) ? null : "2026-12-12";
+                assertThat(detail.required("expectedCompletionDate").asText(null)).as("%s %s", flow, state).isEqualTo(applied);
+                var current = write("GET", base + "/oa-source" + query, admin, null, 200);
+                assertThat(current.required("expectedState").asText()).isEqualTo(partial ? "INVALID" : state);
+                assertThat(current.required("expectedDate").asText(null)).isEqualTo(applied);
+                if (!beforeSale) {
+                    assertThat(detail.required("solutionHtml").asText()).contains("工程师处理", "意见原文");
+                    assertThat(detail.required("reportHtml").asText()).contains("售后报告");
+                }
+                var page = write("GET", base + "/oa-source/batches/" + result.required("runId").asText()
+                        + "/rows" + query, reader, null, 200);
+                var fields = page.required("items").required(0).required("fields");
+                assertThat(fields.size()).isEqualTo(15);
+                for (var field : fields) {
+                    String key = field.required("key").asText();
+                    var original = row.get(key.toUpperCase(java.util.Locale.ROOT));
+                    String kind = original == null ? "MISSING" : original.isNull() ? "NULL" : "STRING";
+                    assertThat(field.required("kind").asText()).as("%s %s %s", flow, state, key).isEqualTo(kind);
+                    assertThat(field.required("value")).as("%s %s %s", flow, state, key)
+                            .isEqualTo(original == null ? json.getNodeFactory().nullNode() : original);
+                }
+            }
+        }
+    }
+
     private JsonNode runSupported(String query, Map<String, String> input) throws Exception {
+        return runSupported(query, input, "SUCCEEDED");
+    }
+
+    private JsonNode runSupported(String query, Map<String, String> input, String expectedStatus) throws Exception {
         var started = write("POST", SALES_SYNC + "/runs" + query, admin, input, 202);
         String path = SALES_SYNC + "/runs/" + started.path("runId").asText() + query;
         for (int attempt = 0; attempt < 120; attempt++) {
             var result = write("GET", path, admin, null, 200);
             if ("DONE".equals(result.path("stage").asText())) {
-                assertThat(result.path("status").asText()).as("%s", result).isEqualTo("SUCCEEDED");
+                assertThat(result.path("status").asText()).as("%s", result).isEqualTo(expectedStatus);
                 assertThat(result.path("mode").asText()).isEqualTo(input.get("mode"));
                 return result;
             }

@@ -2,6 +2,7 @@ package com.prdmanage.module.issue;
 
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.Result;
+import com.prdmanage.module.integration.OaFieldViews;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -24,6 +25,21 @@ class OaIssueSourceController {
     @GetMapping("/api/issues/{id}/oa-source")
     Result<OaIssueSourceMapper.View> get(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id) {
         return Result.ok(sources.get(actor, id));
+    }
+
+    @GetMapping("/api/issues/{id}/oa-source/batches")
+    Result<OaFieldViews.Batches> batches(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id,
+                                          @RequestParam(defaultValue = "1") int pageNum,
+                                          @RequestParam(defaultValue = "10") int pageSize) {
+        return Result.ok(sources.batches(actor, id, pageNum, pageSize));
+    }
+
+    @GetMapping("/api/issues/{id}/oa-source/batches/{runId}/rows")
+    Result<OaFieldViews.Rows> rows(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id,
+                                    @PathVariable @Positive long runId,
+                                    @RequestParam(defaultValue = "1") int pageNum,
+                                    @RequestParam(defaultValue = "10") int pageSize) {
+        return Result.ok(sources.rows(actor, id, runId, pageNum, pageSize));
     }
 
     @PostMapping("/api/issues/{id}/oa-source/acknowledge")

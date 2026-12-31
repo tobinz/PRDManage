@@ -38,7 +38,7 @@ public class OaSyncSettingsService {
         this.allowedUrls = parseAllowedUrls(allowedUrls);
     }
 
-    void requireManager(CurrentUser actor) {
+    public void requireManager(CurrentUser actor) {
         if (actor == null || !actor.systemAdmin() || !permissions.hasAction(actor, "ISSUE", "VIEW")) {
             throw new ApiException(HttpStatus.FORBIDDEN, "OPERATION_FORBIDDEN", "无运维同步权限");
         }
@@ -61,6 +61,12 @@ public class OaSyncSettingsService {
                 settings.version(), settings.workflowType());
         validate(snapshot);
         return snapshot;
+    }
+
+    Settings validatedForInitialization() {
+        var source = validatedForRun(null);
+        return new Settings(true, source.endpointUrl(), null, source.timeoutSeconds(), source.priorityItemId(),
+                source.version(), source.workflowType());
     }
 
     public static void validateOverrideStartDate(String startDate) {

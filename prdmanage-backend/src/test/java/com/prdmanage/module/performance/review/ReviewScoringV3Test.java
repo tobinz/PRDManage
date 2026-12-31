@@ -58,6 +58,34 @@ class ReviewScoringV3Test {
         }
     }
 
+    @Test void excludedItemsCannotSupplyTheThirtyFifthCompletionOrLeaveAnInFlightPenalty() {
+        var tasks=new ArrayList<Task>();
+        for(int i=0;i<34;i++) tasks.add(item("COM04",i,END,END));
+        var excluded=ReviewTaskSelection.classify("COM04","out",null,"1","排除",END.minusDays(8),
+                END,"UNASSIGNED",Set.of(1L),END,false,false,true);
+        tasks.add(excluded);
+        var scope=ReviewTaskSelection.adjusted(tasks,Set.of(1L),1,Map.of());
+        assertThat(MonthlyReviewScorer.totals(true,scope).completed()).isEqualTo(34);
+        assertThat(V3.tasks(true,BASE,scope,true).score()).isEqualByComparingTo("50");
+        tasks.add(item("COM04",34,null,END));
+        var missing=ReviewTaskSelection.adjusted(tasks,Set.of(1L),1,Map.of());
+        assertThat(MonthlyReviewScorer.totals(true,missing).planned()).isEqualTo(34);
+        assertThat(V3.tasks(true,BASE,missing,true).score()).isEqualByComparingTo("51");
+        tasks.add(item("COM04",35,END,END));
+        tasks.add(item("COM04",36,END.minusDays(1),null));
+        var late=ReviewTaskSelection.adjusted(tasks,Set.of(1L),1,Map.of());
+        assertThat(V3.tasks(true,BASE,late,true).score()).isEqualByComparingTo("50");
+        var key=new ReviewAdjustmentDecision.Key(1L,"SUPPORT","COM04","K36");
+        var fixed=ReviewTaskSelection.adjusted(tasks,Set.of(1L),1,
+                Map.of(key,new ReviewAdjustmentDecision(1L,BigDecimal.ZERO)));
+        assertThat(V3.tasks(true,BASE,fixed,true).score()).isEqualByComparingTo("52");
+        assertThat(V3.tasks(true,BigDecimal.valueOf(20),fixed,true).score()).isEqualByComparingTo("20");
+        for(int i=37;i<75;i++) tasks.add(item("COM04",i,END,END));
+        var capped=ReviewTaskSelection.adjusted(tasks,Set.of(1L),1,
+                Map.of(key,new ReviewAdjustmentDecision(1L,BigDecimal.ZERO)));
+        assertThat(V3.tasks(true,BASE,capped,true).score()).isEqualByComparingTo("60");
+    }
+
     @Test void T25CrossMonthAndT26SharedOwners() {
         var day=END.withDayOfMonth(1);
         var prior=item("RD_TASK",0,day.minusDays(3),day);

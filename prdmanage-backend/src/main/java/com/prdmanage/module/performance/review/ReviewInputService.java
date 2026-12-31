@@ -35,16 +35,30 @@ public class ReviewInputService {
         return rules.expectedDates() ? read(cutoff,rules) : load(cutoff);
     }
 
+    public Snapshot load(LocalDate cutoff,ReviewEvaluationContext context) {
+        if (!context.policy008()) return load(cutoff,context.rules());
+        return read(cutoff,context.rules(),context);
+    }
+
     private Snapshot read(LocalDate cutoff,ReviewRuleSet extended) {
-        var status=coverage.status(cutoff);
+        return read(cutoff,extended,null);
+    }
+
+    protected void afterSnapshotRead() {}
+
+    private Snapshot read(LocalDate cutoff,ReviewRuleSet extended,ReviewEvaluationContext context) {
+        boolean aligned=context!=null && context.policy008();
+        var status=aligned ? coverage.status(cutoff,true) : coverage.status(cutoff);
         var marks=json.createObjectNode();
         marks.put("cutoff",cutoff.toString());
+        if (context!=null) context.stamp(marks);
         marks.set("coverage",json.valueToTree(status));
         marks.set("batches",json.valueToTree(db.batches(cutoff)));
         // Legacy watermarks remain byte-for-byte comparable.
         if (extended!=null) marks.put("ruleVersion",extended.version);
         boolean revised = extended != null && extended.revised();
-        var tasks=new ArrayList<>(revised ? oa.load(cutoff,true,true)
+        var tasks=new ArrayList<>(aligned ? oa.load008(cutoff)
+                : revised ? oa.load(cutoff,true,true)
                 : extended==null ? oa.load(cutoff) : oa.load(cutoff,true));
         tasks.addAll(revised ? rd.load(cutoff,true) : rd.load(cutoff));
         tasks.sort(Comparator.comparing(Task::sourceType).thenComparing(Task::sourceKey));
@@ -57,7 +71,17 @@ public class ReviewInputService {
             }
             marks.put("inputDigest",HexFormat.of().formatHex(digest.digest()));
         } catch (Exception e) { throw new IllegalStateException("无法核对月表输入",e); }
+        afterSnapshotRead();
         return new Snapshot(tasks,marks,status.size()==5 && status.values().stream().allMatch("COMPLETE"::equals));
+    }
+
+    public void verify(LocalDate cutoff,String stored,ReviewEvaluationContext context) {
+        if (!context.policy008()) {
+            verify(cutoff,stored,context.rules());
+            return;
+        }
+        db.lockSources();
+        if (!same(stored,load(cutoff,context))) throw new Changed();
     }
 
     public void verify(LocalDate cutoff,String stored) {

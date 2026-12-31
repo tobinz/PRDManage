@@ -85,6 +85,18 @@ class ReviewRosterIntegrationTest {
             """,id,"rr-"+id,"名单样本"+id,department,admin);
     }
 
+    @Test void cancellationDoesNotResurrectTheOldRoleOrApplyNextMonth() {
+        db.update("""
+            INSERT INTO t_review_assignment(user_id,effective_month,role_id,version,changed_by,changed_at)
+            VALUES(951001,?,-101,1,?,NOW()),(951001,?,NULL,2,?,NOW()),(951001,?,-104,3,?,NOW())
+            """,month.minusMonths(1),ADMIN.id(),month,ADMIN.id(),month.plusMonths(1),ADMIN.id());
+        assertThat(members.snapshot(month)).containsEntry(951001L,null);
+        db.update("UPDATE t_review_assignment SET role_id=-103,version=4 WHERE user_id=951001 AND effective_month=?",month);
+        assertThat(members.snapshot(month)).containsEntry(951001L,"RD_MEMBER");
+        assertThat(db.queryForObject("SELECT role_id FROM t_review_assignment WHERE user_id=951001 AND effective_month=?",
+                Integer.class,month.plusMonths(1))).isEqualTo(-104);
+    }
+
     @Test void previewAndSnapshotAgreeWithoutLimitingRoleAdministration() {
         person(951004,rd,false);
         person(951005,rd,false);

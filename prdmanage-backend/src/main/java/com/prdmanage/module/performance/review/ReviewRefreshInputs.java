@@ -17,21 +17,22 @@ public class ReviewRefreshInputs {
     }
 
     record Comparison(LocalDate cutoff,String rule,Long revision,String marks,long roleSeq,
-                      Map<Long,String> target,boolean unchanged) {}
+                      Map<Long,String> target,boolean unchanged,ReviewEvaluationContext context) {}
 
-    Comparison compare(ReviewRefreshTypes.Attempt attempt,ReviewPeriodMapper.Period p) {
-        var snapshot=input.load(attempt.cutoff(),ReviewRuleSet.resolve(attempt.rule()));
+    Comparison compare(ReviewRefreshTypes.Attempt attempt,ReviewPeriodMapper.Period p,boolean latest) {
+        var context=ReviewEvaluationContext.target(p,ReviewRuleSet.resolve(attempt.rule()),latest);
+        var snapshot=input.load(attempt.cutoff(),context);
         var target=members.target(attempt.month());
         boolean same=p!=null && p.revision()>0 && attempt.cutoff().equals(p.cutoffDate())
                 && attempt.rule().equals(p.ruleVersion()) && input.same(p.sourceWatermarks(),snapshot)
                 && target.equals(members.roles(p.month()));
         if (p!=null && p.revision()>0) sheets.requireRoster(p.month(),p.revision());
         return new Comparison(attempt.cutoff(),attempt.rule(),attempt.revision(),snapshot.marks().toString(),
-                attempt.roleSeq(),target,same);
+                attempt.roleSeq(),target,same,context);
     }
 
     void verifyUnchanged(LocalDate month,Comparison comparison) {
-        input.verify(comparison.cutoff(),comparison.marks(),ReviewRuleSet.resolve(comparison.rule()));
+        input.verify(comparison.cutoff(),comparison.marks(),comparison.context());
         if (!comparison.target().equals(members.target(month))) throw new ReviewInputService.Changed();
     }
 }

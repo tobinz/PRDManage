@@ -17,8 +17,114 @@ import static org.assertj.core.api.Assertions.*;
 class ReviewSourceBoundaryTest {
     @Autowired JdbcClient db;
     @Autowired PlatformTransactionManager manager;
-    @Autowired ReviewInputService inputs;
+    @org.springframework.boot.test.mock.mockito.SpyBean ReviewInputService inputs;
+    @Autowired ReviewOaFactMapper facts;
+    @Autowired ReviewRefreshService refresh;
+    @Autowired ReviewRefreshMapper attempts;
+    @Autowired ReviewRefreshLogMapper logs;
+    @Autowired ReviewPeriodMapper periods;
+    private static final java.time.LocalDate MONTH=java.time.LocalDate.of(2025,10,1);
+    @org.springframework.boot.test.context.TestConfiguration static class Time {
+        @org.springframework.context.annotation.Bean @org.springframework.context.annotation.Primary
+        com.prdmanage.common.BusinessClock testClock() {
+            return new com.prdmanage.common.BusinessClock() {
+                @Override public java.time.LocalDate businessDate() { return MONTH.plusDays(9); }
+            };
+        }
+    }
     @DynamicPropertySource static void isolate(DynamicPropertyRegistry props) { PerformanceIntegrationTest.isolation(props); }
+
+    private void observe(long run,int planDay) {
+        ReviewSourceLock.lock(db);
+        db.sql("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at,total_count,raw_row_count)
+            VALUES(?,1,'{}','SUCCEEDED','DONE','2025-10-09','2025-10-09',1,1)
+            """).param(run).update();
+        var rows=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        rows.addObject().put("DANH","race-008").put("NODENAME","05D工程师处理（图书）")
+                .put("YUJWCRQ",MONTH.withDayOfMonth(planDay).toString());
+        facts.observeSnapshot("SER01","race-008",907331,run,rows,java.util.List.of(1L));
+    }
+
+    // Use independent commits, including the candidate transaction. An outer rollback-only
+    // test transaction would hide the writer or retain the rejected candidate.
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,false","false,false","true,true","false,true"})
+    void committedObservationDuringRefresh(boolean changed,boolean locked) throws Exception {
+        var tx=new TransactionTemplate(manager);
+        assertThat(db.sql("SELECT DATABASE()").query(String.class).single()).isEqualTo("prdmanage_performance_it");
+        assertThat(db.sql("SELECT COUNT(*) FROM t_review_period").query(Integer.class).single()).isZero();
+        assertThat(db.sql("SELECT COUNT(*) FROM t_review_assignment").query(Integer.class).single()).isZero();
+        assertThat(db.sql("SELECT COUNT(*) FROM t_presales_oa_sync_run").query(Integer.class).single()).isZero();
+        var before=periods.cutover();
+        assertThat(before.active()).isFalse();
+        tx.executeWithoutResult(s->{
+            db.sql("UPDATE t_review_cutover SET activation_month=?,state='ACTIVE',archive_batch='race008',check_summary=JSON_OBJECT('ok',true) WHERE id=1")
+                    .param(MONTH).update();
+            db.sql("INSERT INTO t_review_assignment(user_id,effective_month,role_id,version,changed_by,changed_at) VALUES(1,?,-101,1,1,NOW())")
+                    .param(MONTH).update();
+            observe(907331,9);
+        });
+        try(var pool=Executors.newSingleThreadExecutor()) {
+            assertThat(refresh.check()).isTrue();
+            assertThat(ReviewEvaluationContext.uses008(periods.find(MONTH).orElseThrow(),1)).isTrue();
+            if(changed) tx.executeWithoutResult(s->observe(907332,8));
+            var n=new java.util.concurrent.atomic.AtomicInteger();
+            var pending=new java.util.concurrent.atomic.AtomicReference<Future<?>>();
+            var started=new CountDownLatch(1);
+            org.mockito.Mockito.doAnswer(call->{
+                var result=call.callRealMethod();
+                if(n.incrementAndGet()==(changed?2:1)+(locked?1:0)) {
+                    var task=pool.submit(()->tx.executeWithoutResult(s->{
+                        started.countDown();
+                        observe(907333,6);
+                    }));
+                    pending.set(task);
+                    assertThat(started.await(5,TimeUnit.SECONDS)).isTrue();
+                    if (locked) assertThatThrownBy(()->task.get(300,TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                    else task.get(5,TimeUnit.SECONDS);
+                }
+                return result;
+            }).when(inputs).load(org.mockito.Mockito.eq(MONTH.plusDays(9)),org.mockito.Mockito.any(ReviewEvaluationContext.class));
+            assertThat(refresh.check()).isEqualTo(!locked || changed);
+            pending.get().get(5,TimeUnit.SECONDS);
+            int valid=locked && changed?2:1;
+            var status=attempts.find(MONTH);
+            assertThat(status.state()).isEqualTo(locked?"CURRENT":"WAITING");
+            if (!locked) assertThat(status.reasonCode()).isEqualTo("INPUT_CHANGED");
+            assertThat(status.attemptSeq()).isEqualTo(2);
+            assertThat(status.publishedRevision()).isEqualTo(valid);
+            assertThat(periods.find(MONTH).orElseThrow().revision()).isEqualTo(valid);
+            assertThat(logs.recent(MONTH)).hasSize(valid);
+            for(String table:java.util.List.of("sheet","input"))
+                assertThat(db.sql("SELECT COUNT(*) FROM t_review_"+table+" WHERE month=? AND revision>?")
+                        .params(MONTH,valid).query(Integer.class).single()).isZero();
+            assertThat(refresh.check()).isTrue();
+            assertThat(refresh.check()).isFalse();
+            assertThat(attempts.find(MONTH).attemptSeq()).isEqualTo(4);
+            assertThat(attempts.find(MONTH).publishedRevision()).isEqualTo(valid+1);
+            assertThat(logs.recent(MONTH)).hasSize(valid+1).allSatisfy(log->assertThat(log.outcome()).isEqualTo("PUBLISHED"));
+            assertThat(db.sql("""
+                SELECT t.effective_deduction FROM t_review_task t JOIN t_review_input i ON i.id=t.input_id
+                JOIN t_review_oa_fact f ON f.id=i.fact_id
+                WHERE i.month=? AND i.revision=? AND i.source_key='race-008' AND i.overdue_days=4 AND f.run_id=907333
+                """).params(MONTH,valid+1).query(java.math.BigDecimal.class).single()).isEqualByComparingTo("2");
+        } finally {
+            tx.executeWithoutResult(s->{
+                for(String table:java.util.List.of("task","line","event"))
+                    db.sql("DELETE d FROM t_review_"+table+" d JOIN t_review_sheet s ON s.id=d.sheet_id WHERE s.month=?").param(MONTH).update();
+                db.sql("DELETE o FROM t_review_owner o JOIN t_review_input i ON i.id=o.input_id WHERE i.month=?").param(MONTH).update();
+                for(String table:java.util.List.of("input","sheet","member","refresh_log","refresh","period"))
+                    db.sql("DELETE FROM t_review_"+table+" WHERE month=?").param(MONTH).update();
+                db.sql("DELETE FROM t_review_assignment WHERE user_id=1 AND effective_month=?").param(MONTH).update();
+                db.sql("DELETE FROM t_review_observation WHERE danh='race-008'").update();
+                db.sql("DELETE FROM t_review_oa_fact WHERE danh='race-008'").update();
+                db.sql("DELETE FROM t_presales_oa_sync_run WHERE id BETWEEN 907331 AND 907333").update();
+                db.sql("UPDATE t_review_cutover SET activation_month=?,state=?,archive_batch=?,check_summary=? WHERE id=1")
+                    .params(before.activationMonth(),before.state(),before.archiveBatch(),before.checkSummary()).update();
+            });
+        }
+    }
 
     @Test void staleCoverageCannotPublishAndFrozenRdChangesAreRecordedOnlyOnce() {
         var tx=new TransactionTemplate(manager);

@@ -60,8 +60,9 @@ public class ReviewSheetMapper {
         }
     }
 
-    void protectRule(ReviewPeriodMapper.Period period,ReviewRuleSet target,boolean lock) {
-        if (period.revision()==0 || target.version.equals(period.ruleVersion())) return;
+    void protectRule(ReviewPeriodMapper.Period period,ReviewEvaluationContext context,boolean lock) {
+        if (period.revision()==0 || context.rules().version.equals(period.ruleVersion())
+                && context.policy008()==ReviewEvaluationContext.uses008(period,period.revision())) return;
         String query="""
             SELECT self_confirmation IS NOT NULL OR approval IS NOT NULL FROM t_review_sheet
             WHERE month=? AND revision=? ORDER BY user_id

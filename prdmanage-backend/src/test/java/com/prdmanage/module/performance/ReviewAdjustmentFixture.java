@@ -44,7 +44,11 @@ abstract class ReviewAdjustmentFixture {
             UPDATE t_review_cutover SET activation_month='2025-04-01',state='ACTIVE',
                 archive_batch='test',check_summary=JSON_OBJECT('ok',true)
             """);
-        db.update("INSERT INTO t_review_period(month,cutoff_date,revision,rule_version) VALUES('2025-05-01','2025-05-31',3,'1')");
+        db.update("""
+            INSERT INTO t_review_period(month,cutoff_date,revision,rule_version,source_watermarks)
+            VALUES('2025-05-01','2025-05-31',3,'1',
+                JSON_OBJECT('cutoff','2025-05-31','coverage',JSON_OBJECT(),'batches',JSON_ARRAY(),'inputDigest','fixture'))
+            """);
         db.update("""
             INSERT INTO t_department(id,parent_id,dept_no,name,status,create_time,update_time)
             SELECT 9651011,id,'adj-parent','调整范围测试','ACTIVE',NOW(),NOW() FROM t_department WHERE dept_no='ROOT'

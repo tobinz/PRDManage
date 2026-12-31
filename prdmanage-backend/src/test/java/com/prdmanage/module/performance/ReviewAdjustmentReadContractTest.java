@@ -12,6 +12,32 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 @EnabledIfEnvironmentVariable(named="PRD_PERFORMANCE_IT",matches="true")
 class ReviewAdjustmentReadContractTest extends ReviewAdjustmentFixture {
+    @Test void waivedPositiveOriginalStaysRestorableButExcludedAndPendingAreNotSelectable() throws Exception {
+        task(9651050,"SER01","same-key","EXCLUDED",0);
+        task(9651051,"SER02","same-key","INCLUDED",2);
+        task(9651052,"BSCM04","same-key","PENDING",0);
+        db.update("""
+            INSERT INTO t_review_adjustment_change(id,month,user_id,indicator,source_type,source_key,operation,origin,
+              actor_id,request_id,from_revision,to_revision,cutoff_date,rule_version,fixed_deduction,description,before_value,after_value)
+            VALUES(9651051,'2025-05-01',9651002,'SUPPORT','SER02','same-key','SET','LIST',9651001,'waive',
+              2,3,'2025-05-31','1',0,'核定免扣',JSON_OBJECT('present',true),JSON_OBJECT('present',true))
+            """);
+        db.update("UPDATE t_review_task SET adjustment_change_id=input_id,effective_deduction=0 WHERE input_id=9651051");
+        var filter="?revision=3&userId=9651002&indicator=SUPPORT";
+        var list=read(BASE+filter);
+        assertThat(list.at("/page/total").asInt()).isOne();
+        assertThat(list.at("/page/items/0/sourceType").asText()).isEqualTo("SER02");
+        var detail=BASE+"/detail"+filter;
+        var row=read(detail+"&inputId=9651051");
+        assertThat(row.required("effectiveDeduction").decimalValue()).isZero();
+        assertThat(row.required("originalDeduction").decimalValue()).isEqualByComparingTo("1");
+        assertThat(row.required("actions").toString()).contains("RESTORE");
+        reject(detail+"&inputId=9651050",404);
+        reject(detail+"&sourceType=BSCM04&sourceKey=same-key",404);
+        authenticate(LEAD);
+        reject(detail+"&inputId=9651051",404);
+    }
+
     @Test void noDateOrNoOverdueDayDoesNotBecomeAnEditableDeduction() throws Exception {
         task(9651096,"SER01","ZERO","INCLUDED",0);
         db.update("UPDATE t_review_input SET planned_on=NULL,reason='OA 未提供预计完成日期，不判延期' WHERE id=9651096");

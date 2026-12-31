@@ -3,6 +3,7 @@ package com.prdmanage.module.performance;
 import com.prdmanage.common.BusinessClock;
 import com.prdmanage.module.performance.review.*;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -36,19 +37,110 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
     @Autowired ReviewPeriodMapper periods;
     @Autowired ReviewRefreshMapper attempts;
     @Autowired ReviewRefreshLogMapper logs;
+    @Autowired ReviewOaFactMapper facts;
+    @Autowired ReviewCoverageReconciler coverage;
     @SpyBean ReviewInputService inputs;
     @SpyBean ReviewSheetMapper sheets;
 
+    private void observation(long run,String origin,String node,boolean partial) {
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,workflow_type,started_by,config_snapshot,status,stage,
+                started_at,finished_at,total_count,raw_row_count,created_count,failed_count)
+            VALUES(?,'COM04',?,'{}',?,'DONE','2025-06-14','2025-06-14',?,?,1,?)
+            """,run,ADMIN.id(),partial?"PARTIAL_FAILED":"SUCCEEDED",partial?2:1,partial?2:1,partial?1:0);
+        db.update("""
+            INSERT INTO t_oa_field_batch(workflow_type,run_id,support_run_id,origin,request_date,dispatch_at,received_at)
+            VALUES('COM04',?,?,?,?,'2025-06-14','2025-06-14')
+            """,run,run,origin,"INITIAL".equals(origin)?null:MONTH);
+        var rows=json.createArrayNode();
+        rows.addObject().put("DANH","009-AUTO").put("NODENAME",node).put("SHENQRQ","2025-05-31")
+            .put("JIHUAWCRQ","2025-06-10");
+        facts.observeSnapshot("COM04","009-AUTO",9651201,run,rows,List.of(Long.parseLong(MEMBER)));
+        coverage.finished("COM04",run);
+    }
+
+    private List<Map<String,Object>> publishedSupport() {
+        return db.queryForList("""
+            SELECT s.user_id,l.score,l.deduction,l.bonus,l.actual,s.total,i.state,i.overdue_days,
+                   i.source_version,t.effective_deduction
+            FROM t_review_period p JOIN t_review_sheet s ON s.month=p.month AND s.revision=p.revision
+            JOIN t_review_line l ON l.sheet_id=s.id AND l.indicator='SUPPORT'
+            LEFT JOIN t_review_task t ON t.sheet_id=s.id AND t.indicator=l.indicator
+            LEFT JOIN t_review_input i ON i.id=t.input_id
+            WHERE p.month=? ORDER BY s.user_id
+            """,MONTH);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"INITIAL,self_confirmation","SCHEDULED,approval"})
+    void initialAndDailyObservationsRefreshOnlyUnprotectedCurrentScores(String origin,String signature) {
+        clock.day=MONTH.plusDays(13);
+        db.update("""
+            INSERT INTO t_review_assignment(user_id,effective_month,role_id,version,changed_by,changed_at)
+            VALUES(?,?,-101,1,?,UTC_TIMESTAMP(3))
+            """,Long.parseLong(MEMBER),MONTH,ADMIN.id());
+        var historical=periods.find(MONTH.minusMonths(1)).orElseThrow();
+        observation(9651210,origin,"02任务确认与处理",false);
+        assertThat(coverage.status(clock.day).get("COM04")).isEqualTo("UNKNOWN");
+        assertThat(refresh.check()).isTrue();
+        var initial=publishedSupport();
+        assertThat(initial).hasSize(2).extracting(row->row.get("score").toString()).containsExactly("49.00","48.00");
+        assertThat(initial.get(1).get("effective_deduction").toString()).isEqualTo("2.00");
+        assertThat(initial.get(1).get("source_version").toString()).isEqualTo("9651210");
+        monthly.calculate(ADMIN,MONTH,Map.of("revision","1","requestId","manual-009"));
+        assertThat(publishedSupport()).isEqualTo(initial);
+
+        observation(9651211,origin,"01其他",true);
+        assertThat(coverage.status(clock.day).get("COM04")).isEqualTo("INCOMPLETE");
+        assertThat(refresh.check()).isTrue();
+        assertThat(publishedSupport()).isEqualTo(initial);
+        observation(9651212,origin,"01其他",false);
+        assertThat(refresh.check()).isTrue();
+        var excluded=publishedSupport();
+        assertThat(excluded).hasSize(2).allSatisfy(row->{
+            assertThat(row.get("score").toString()).isEqualTo("50.00");
+            assertThat(row.get("effective_deduction")).isNull();
+        });
+        var revision=periods.find(MONTH).orElseThrow().revision();
+        db.update("UPDATE t_review_sheet SET "+signature+"='signed' WHERE month=? AND revision=? AND user_id=?",
+                MONTH,revision,LEAD.id());
+        observation(9651213,origin,"02任务确认与处理",false);
+        assertThat(refresh.check()).isFalse();
+        assertThat(attempts.find(MONTH).state()).isEqualTo("BLOCKED");
+        assertThat(attempts.find(MONTH).reasonCode()).isEqualTo("PROTECTED");
+        assertThat(periods.find(MONTH).orElseThrow().revision()).isEqualTo(revision);
+        assertThat(publishedSupport()).isEqualTo(excluded);
+        assertThat(periods.find(MONTH.minusMonths(1)).orElseThrow()).isEqualTo(historical);
+    }
+
+    // Keep the same no-task roster, with the V2 metadata and input shape of a pre-upgrade month.
+    private void legacyFirstPublication() {
+        assertThat(refresh.check()).isTrue();
+        db.update("UPDATE t_review_period SET rule_version='2',source_watermarks=? WHERE month=?",
+                inputs.load(MONTH).marks().toString(),MONTH);
+        db.update("UPDATE t_review_sheet SET rule_version='2' WHERE month=?",MONTH);
+    }
+
+    @Test void notYetActiveAndPresetCannotStartCurrentCalculation() {
+        clock.day=MONTH;
+        db.update("UPDATE t_review_cutover SET activation_month=? WHERE id=1",MONTH.plusMonths(1));
+        assertThat(refresh.check()).isFalse();
+        assertThat(periods.find(MONTH)).isEmpty();
+        db.update("UPDATE t_review_cutover SET state='PREPARING',activation_month=? WHERE id=1",MONTH);
+        assertThat(refresh.check()).isFalse();
+        assertThat(periods.find(MONTH)).isEmpty();
+    }
+
     @Test void signatureAfterRulePreflightIsDetectedBeforePublication() {
         clock.day=MONTH;
-        refresh.check();
+        legacyFirstPublication();
         db.update("UPDATE t_review_cutover SET expected_from_month=? WHERE id=1",MONTH);
         doAnswer(call->{
             call.callRealMethod();
             db.update("UPDATE t_review_sheet SET self_confirmation='late' WHERE revision=1 AND month=? AND user_id=?",
                     MONTH,LEAD.id());
             return null;
-        }).when(sheets).create(MONTH,2L,"2E");
+        }).when(sheets).create(MONTH,2L,"3");
         assertThat(refresh.check()).isFalse();
         assertThat(attempts.find(MONTH).reasonCode()).isEqualTo("RULE_PROTECTED");
         assertThat(periods.find(MONTH).orElseThrow().revision()).isOne();
@@ -58,10 +150,10 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
     @org.junit.jupiter.params.provider.ValueSource(strings={"self_confirmation","approval"})
     void ruleUpgradeProtectsEvenUnchangedScores(String field) {
         clock.day=MONTH;
-        refresh.check();
+        legacyFirstPublication();
         db.update("UPDATE t_review_sheet SET "+field+"='signed' WHERE month=? AND user_id=?",MONTH,LEAD.id());
         db.update("UPDATE t_review_cutover SET expected_from_month=? WHERE id=1",MONTH);
-        refresh.check();
+        assertThat(refresh.check()).isFalse();
         refresh.check();
         assertThat(attempts.find(MONTH).state()).isEqualTo("BLOCKED");
         assertThat(attempts.find(MONTH).reasonCode()).isEqualTo("RULE_PROTECTED");
@@ -73,19 +165,19 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
 
     @Test void cutoverOnlyUpgradesEligiblePeriodsOnce() {
         clock.day=MONTH;
-        refresh.check();
+        legacyFirstPublication();
         db.update("UPDATE t_review_cutover SET expected_from_month=? WHERE id=1",MONTH);
         assertThat(refresh.check()).isTrue();
         assertThat(refresh.check()).isFalse();
         var published=periods.find(MONTH).orElseThrow();
         assertThat(published.revision()).isEqualTo(2);
-        assertThat(published.ruleVersion()).isEqualTo("2E");
+        assertThat(published.ruleVersion()).isEqualTo("3");
         assertThat(periods.find(MONTH.minusMonths(1)).orElseThrow().ruleVersion()).isEqualTo("1");
         assertThat(db.queryForList("SELECT DISTINCT rule_version FROM t_review_sheet WHERE month=? ORDER BY 1",String.class,MONTH))
-                .containsExactly("2","2E");
+                .containsExactly("2","3");
         clock.day=MONTH.plusMonths(1);
         assertThat(refresh.check()).isTrue();
-        assertThat(periods.find(clock.day).orElseThrow().ruleVersion()).isEqualTo("2E");
+        assertThat(periods.find(clock.day).orElseThrow().ruleVersion()).isEqualTo("3");
     }
 
     private void assign(Integer role) {
@@ -95,6 +187,22 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
             ON DUPLICATE KEY UPDATE role_id=VALUES(role_id),version=version+1
             """,LEAD.id(),MONTH,role,ADMIN.id());
         attempts.markRoleChange(MONTH);
+    }
+
+    @Test void lastOfSeveralChangesPublishesOneWholeMonthWithLatestRole() {
+        clock.day=MONTH.plusDays(13);
+        assertThat(refresh.check()).isTrue();
+        assign(-103);
+        assign(null);
+        assign(-104);
+        assertThat(attempts.rolePending(MONTH)).isTrue();
+        assertThat(refresh.check()).isTrue();
+        assertThat(refresh.check()).isFalse();
+        var latest=attempts.find(MONTH);
+        assertThat(latest.roleSeq()).isEqualTo(latest.appliedRoleSeq());
+        assertThat(latest.publishedRevision()).isEqualTo(2);
+        assertThat(db.queryForList("SELECT role_id FROM t_review_sheet WHERE month=? AND user_id=? ORDER BY revision",
+                Integer.class,MONTH,LEAD.id())).containsExactly(-102,-104);
     }
 
     @Test void emptyFirstMonthIsPublishedOnceAndUsesNoSheets() {
@@ -164,7 +272,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
         clock.day=MONTH;
         refresh.check();
         var before=attempts.find(MONTH);
-        doThrow(new IllegalStateException("simulated outage")).when(inputs).load(MONTH);
+        doThrow(new IllegalStateException("simulated outage")).when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
         refresh.check();
         assertThat(attempts.find(MONTH).retryAt()).isNotNull();
         assign(-101);
@@ -175,7 +283,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
             assign(-104);
             assign(-103);
             return value;
-        }).doCallRealMethod().when(inputs).load(MONTH);
+        }).doCallRealMethod().when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
         assertThat(refresh.check()).isTrue();
         assertThat(attempts.find(MONTH).state()).isEqualTo("WAITING");
         assertThat(attempts.rolePending(MONTH)).isTrue();
@@ -244,7 +352,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
             call.callRealMethod();
             clock.day=start.plusDays(1);
             return null;
-        }).when(inputs).verify(eq(start),anyString());
+        }).when(inputs).verify(eq(start),anyString(),any(ReviewEvaluationContext.class));
         org.assertj.core.api.Assertions.assertThatThrownBy(()->monthly.calculate(ADMIN,month,
                 Map.of("revision","1","requestId","manual-obsolete")))
             .isInstanceOf(com.prdmanage.common.ApiException.class);
@@ -269,7 +377,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
         }
         clock.day=clock.day.plusDays(1);
         var cutoff=clock.day;
-        doThrow(new AssertionError("simulated process exit")).when(inputs).load(cutoff);
+        doThrow(new AssertionError("simulated process exit")).when(inputs).load(eq(cutoff),any(ReviewEvaluationContext.class));
         org.assertj.core.api.Assertions.assertThatThrownBy(refresh::check)
                 .isInstanceOf(AssertionError.class).hasMessage("simulated process exit");
         assertThat(attempts.find(MONTH).state()).isEqualTo("RUNNING");
@@ -280,7 +388,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
         assertThat(failures).hasSize(1);
         var log=failures.get(0);
         assertThat(log.cutoffDate()).isEqualTo(cutoff);
-        assertThat(log.ruleVersion()).isEqualTo("2");
+        assertThat(log.ruleVersion()).isEqualTo("3");
         assertThat(log.oldRevision()).isEqualTo(previous?1L:null);
         assertThat(log.failureCount()).isOne();
     }
@@ -313,7 +421,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
         clock.day=MONTH;
         refresh.check();
         var current=attempts.find(MONTH);
-        doThrow(new IllegalStateException("test-only simulated source failure")).when(inputs).load(MONTH);
+        doThrow(new IllegalStateException("test-only simulated source failure")).when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
         refresh.check();
         var failed=attempts.find(MONTH);
         assertThat(failed.reasonCode()).isEqualTo("REFRESH_FAILED");
@@ -326,13 +434,34 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
         assertThat(failureCounts()).containsExactly(2);
         assertThat(logs.recent(MONTH).getFirst().lastFailedAt()).isAfterOrEqualTo(failed.checkedAt());
         allowRetry();
-        doCallRealMethod().when(inputs).load(MONTH);
+        doCallRealMethod().when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
         refresh.check();
         assertThat(attempts.find(MONTH).state()).isEqualTo("CURRENT");
-        doThrow(new IllegalStateException("same failure after recovery")).when(inputs).load(MONTH);
+        doThrow(new IllegalStateException("same failure after recovery")).when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
         refresh.check();
         assertThat(failureCounts()).containsExactly(2,1);
         assertThat(periods.find(MONTH).orElseThrow().revision()).isOne();
+    }
+
+    @Test void obsoletePreflightIsDiscardedBeforeFirstPublication() {
+        clock.day=MONTH;
+        // The fixture shares one rollback-only test transaction. Seed the empty period explicitly.
+        db.update("INSERT INTO t_review_period(month,cutoff_date,rule_version) VALUES (?,?,'1')",MONTH,MONTH);
+        var before=periods.find(MONTH);
+        doAnswer(call->{
+            var old=(ReviewInputService.Snapshot)call.callRealMethod();
+            ((com.fasterxml.jackson.databind.node.ObjectNode)old.marks()).put("inputDigest","previous-batch");
+            return old;
+        }).doCallRealMethod().when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
+        assertThat(refresh.check()).isTrue();
+        assertThat(attempts.find(MONTH).reasonCode()).isEqualTo("INPUT_CHANGED");
+        assertThat(periods.find(MONTH)).isEqualTo(before);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM t_review_sheet WHERE month=? AND revision>0",Long.class,MONTH)).isZero();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM t_review_input WHERE month=?",Long.class,MONTH)).isZero();
+        assertThat(logs.recent(MONTH)).isEmpty();
+        assertThat(refresh.check()).isTrue();
+        assertThat(periods.find(MONTH).orElseThrow().revision()).isOne();
+        assertThat(refresh.check()).isFalse();
     }
 
     @Test void obsoleteCheckDoesNotOverwriteConcurrentManualPublication() {
@@ -346,7 +475,7 @@ class ReviewRefreshIntegrationTest extends ReviewAdjustmentFixture {
                 throw new IllegalStateException("obsolete failure");
             }
             return snapshot;
-        }).when(inputs).load(MONTH);
+        }).when(inputs).load(eq(MONTH),any(ReviewEvaluationContext.class));
         assertThat(refresh.check()).isTrue();
         assertThat(attempts.find(MONTH).publishedRevision()).isEqualTo(2L);
         assertThat(attempts.find(MONTH).state()).isEqualTo("CURRENT");

@@ -7,6 +7,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.prdmanage.common.*;
 import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -14,6 +18,7 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.*;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.*;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.annotation.DirtiesContext;
@@ -44,6 +49,7 @@ class OaScheduleIntegrationTest {
     @Autowired OaScheduleItemMapper items;
     @Autowired List<ScheduledFlowAdapter> flows;
     @Autowired PlatformTransactionManager transactions;
+    @LocalServerPort int port;
 
     static class TestClock extends BusinessClock {
         private volatile Instant time=Instant.now();
@@ -93,10 +99,14 @@ class OaScheduleIntegrationTest {
 
     @Test void scheduleLifecycle() throws Exception {
         assertThat(db.sql("SELECT DATABASE()").query(String.class).single()).isEqualTo("prdmanage_oa_it");
+        REQUESTS.clear();
+        failing=null;
+        hold=null;
+        var initial=initialProgress();
         var start=db.sql("SELECT COALESCE(MAX(business_date),DATE('2026-12-20')) FROM t_oa_schedule_round")
                 .query(LocalDate.class).single().plusDays(1);
         clock.at(start,29);
-        String no="SC"+UUID.randomUUID().toString().substring(0,10);
+        String no="SC"+UUID.randomUUID().toString().replace("-","").substring(0,10).toUpperCase(Locale.ROOT);
         db.sql("""
             INSERT INTO t_user(user_no,display_name,department_id,password_hash,status,is_system_admin,create_time,update_time)
             SELECT ?, '计划样本', id, 'disabled', 'ACTIVE', 1, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3)
@@ -126,6 +136,7 @@ class OaScheduleIntegrationTest {
             assertThat(service.get().latestRound()).isNull();
             REQUESTS.clear();
         }
+        verifyManualModes(admin,expected,initial);
         var body=json.createObjectNode().put("dailyTime","07:30").put("enabled",true)
                 .put("version",Long.toString(service.get().version()));
         var enabled=service.save(admin,body);
@@ -147,6 +158,10 @@ class OaScheduleIntegrationTest {
         assertThat(wire.path("items").get(0).path("lastSuccessAt").textValue()).endsWith("Z");
         assertThat(REQUESTS).containsExactlyInAnyOrderEntriesOf(expected);
         assertThat(first.items()).hasSize(5).allMatch(i->i.lastSuccessAt()!=null && i.runId()!=null);
+        for(var item:first.items()) {
+            assertReceipt(item.workflowType(),item.runId(),"SCHEDULED",expected.get(item.workflowType()));
+        }
+        assertThat(initialProgress()).isEqualTo(initial);
         assertThat(json.writeValueAsString(first)).doesNotContain(url,"dispatchSnapshot","configSnapshot");
         assertThat(issue.latest().roundId()).isEqualTo(first.round().roundId());
         var changed=service.save(admin,body.put("dailyTime","07:31").put("version",""+enabled.version()));
@@ -154,7 +169,7 @@ class OaScheduleIntegrationTest {
         job.tick();
         assertThat(service.get().latestRound().roundId()).isEqualTo(first.round().roundId());
         hold=new CountDownLatch(1);
-        issue.start(admin,null);
+        var ordinary=issue.start(admin,null);
         failing="SER02";
         db.sql("UPDATE t_presales_oa_sync_config SET enabled=0 WHERE workflow_type='COM04'").update();
         clock.at(start.plusDays(1),31);
@@ -163,6 +178,10 @@ class OaScheduleIntegrationTest {
         assertThat(second.items()).extracting(OaScheduleTypes.Item::state)
                 .containsExactly("SKIPPED","SUCCEEDED","SUCCEEDED","SKIPPED","FAILED");
         assertThat(second.items().get(3).reasonCode()).isEqualTo("BUSY");
+        assertThat(second.items().get(3).runId()).isNull();
+        await().atMost(Duration.ofSeconds(10)).until(()->"SUCCEEDED".equals(issue.get(ordinary.runId()).status()));
+        assertReceipt("BSCM04",ordinary.runId(),"MANUAL",expected.get("BSCM04"));
+        assertThat(initialProgress()).isEqualTo(initial);
         assertThat(second.items().get(4).lastSuccessAt()).isEqualTo(first.items().get(4).lastSuccessAt());
         clock.at(start.plusDays(2),33);
         job.tick();
@@ -177,6 +196,67 @@ class OaScheduleIntegrationTest {
         verifyTimeoutAndSnapshot(start.plusDays(5),first);
         service.save(admin,body.put("enabled",false).put("version",""+changed.version()));
         assertThat(service.get().nextDueAt()).isNull();
+        assertThat(initialProgress()).isEqualTo(initial);
+    }
+
+    private List<String> initialProgress() {
+        return db.sql("""
+                SELECT JSON_ARRAY(workflow_type,state,version,last_run_id,reason_code,updated_by,updated_at)
+                FROM t_oa_field_init ORDER BY workflow_type
+                """).query(String.class).list();
+    }
+
+    private void assertReceipt(String flow,long run,String origin,String date) {
+        assertThat(db.sql("""
+                SELECT COUNT(*) FROM t_oa_field_batch
+                WHERE workflow_type=? AND run_id=? AND origin=? AND request_date <=> ?
+                  AND dispatch_at IS NOT NULL AND received_at IS NOT NULL
+                """).params(flow,run,origin,date).query(Integer.class).single()).isOne();
+    }
+
+    private void verifyManualModes(CurrentUser admin,Map<String,String> dates,List<String> initial) throws Exception {
+        String password=UUID.randomUUID().toString();
+        var encoder=new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder();
+        db.sql("UPDATE t_user SET password_hash=? WHERE id=?").params(encoder.encode(password),admin.id()).update();
+        try(var client=HttpClient.newHttpClient()) {
+            var login=post(client,"/auth/login",Map.of("userNo",admin.userNo(),"password",password),null,200);
+            String token=login.path("accessToken").asText();
+            record Example(String flow, String path, Map<String,String> body, String expected) {}
+            String presales="/oa-sync/presales/runs";
+            for(var test:List.of(
+                    new Example("SER01",presales,null,dates.get("SER01")),
+                    new Example("BSAL05",presales+"?workflowType=BSAL05",Map.of("mode","DEFAULT"),dates.get("BSAL05")),
+                    new Example("COM04",presales+"?workflowType=COM04",
+                            Map.of("mode","INCREMENTAL","startDate","2026-12-06"),"2026-12-06"),
+                    new Example("SER02",presales+"?workflowType=SER02",Map.of("mode","FULL"),null),
+                    new Example("BSCM04","/oa-sync/runs",Map.of("startDate","2026-12-07"),"2026-12-07"))) {
+                REQUESTS.clear();
+                var result=post(client,test.path(),test.body(),token,202);
+                assertThat(result.path("reused").asBoolean()).isFalse();
+                long run=result.path("runId").asLong();
+                String table="BSCM04".equals(test.flow())?"t_oa_sync_run":"t_presales_oa_sync_run";
+                await().atMost(Duration.ofSeconds(10)).until(()->"SUCCEEDED".equals(db.sql(
+                        "SELECT status FROM "+table+" WHERE id=?").param(run).query(String.class).single()));
+                assertThat(REQUESTS).containsOnly(entry(test.flow(),Objects.toString(test.expected(),"")));
+                assertReceipt(test.flow(),run,"MANUAL",test.expected());
+                assertThat(initialProgress()).isEqualTo(initial);
+            }
+        } finally {
+            db.sql("UPDATE t_user SET password_hash='disabled' WHERE id=?").param(admin.id()).update();
+            REQUESTS.clear();
+        }
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode post(HttpClient client,String path,Object body,String token,int code)
+            throws Exception {
+        var builder=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api"+path))
+                .timeout(Duration.ofSeconds(10)).header("Content-Type","application/json");
+        if(token!=null) builder.header("Authorization","Bearer "+token);
+        var request=builder.POST(body==null?HttpRequest.BodyPublishers.noBody():
+                HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body))).build();
+        var response=client.send(request,HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(response.statusCode()).as(path).isEqualTo(code);
+        return JSON.readTree(response.body()).path("data");
     }
 
     private void verifyTimeoutAndSnapshot(LocalDate day,OaScheduleTypes.Detail first) throws Exception {

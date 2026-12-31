@@ -26,7 +26,7 @@ import org.springframework.transaction.*;
 import org.springframework.transaction.support.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Disposable 005 browser fixture only. Each case starts a fresh normal Web scheduler. */
+/** Disposable 005/008 browser fixture only. Each case starts a fresh normal Web scheduler. */
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.DEFINED_PORT,properties={
     "server.address=127.0.0.1","server.port=28037","prdmanage.review.valid-tasks-from=2026-11",
     "PRD_OA_SCHEDULER_ENABLED=false","PRD_REVIEW_REFRESH_ENABLED=true","prdmanage.normal-web=true",
@@ -39,7 +39,10 @@ class ReviewRoleClockIntegrationTest {
     private static final Instant NOV=Instant.parse("2026-11-30T15:59:59Z");
     private static final Instant DEC=Instant.parse("2026-11-30T16:00:00Z");
     private static final Path ROOT=Path.of(System.getProperty("live.test.root","..")).toAbsolutePath().normalize();
-    private static final Path CSV=ROOT.resolve(".local/plan004/005/timing.csv");
+    private static final String FILTER=System.getenv().getOrDefault("PRD_ROLE_CASE",".*");
+    private static final boolean ALIGNED=FILTER.equals("008") || FILTER.startsWith("008:");
+    private static final Path CSV=ROOT.resolve(ALIGNED ? ".local/plan004/008/browser/timing.csv" : ".local/plan004/005/timing.csv");
+    private static final Path SCRIPTS=ROOT.resolve("specs/008-align-oa-scoring/e2e");
 
     @DynamicPropertySource static void isolation(DynamicPropertyRegistry registry) {
         String prefix=System.getenv("PRD_REDIS_PREFIX")+"clock-"+UUID.randomUUID()+":";
@@ -50,6 +53,11 @@ class ReviewRoleClockIntegrationTest {
         assertEquals("23437",System.getenv("PRD_DB_PORT"));
         assertEquals("26437",System.getenv("PRD_REDIS_PORT"));
         assertTrue(System.getenv("PRD_REDIS_PREFIX").contains("005"));
+        if (ALIGNED) {
+            assertTrue(System.getenv("PRD_REDIS_PREFIX").startsWith("008-005-"));
+            assertEquals("false",System.getenv("PRD_OA_SCHEDULER_ENABLED"));
+            assertEquals("http://127.0.0.1:28999/TuShu/getWorkflowInfo",System.getenv("PRD_OA_ALLOWED_URLS"));
+        }
         assertNull(System.getenv("PRD_JDBC_URL"));
         assertNotNull(System.getenv("PRD_DEMO_CRED"));
     }
@@ -67,7 +75,7 @@ class ReviewRoleClockIntegrationTest {
             if(name.endsWith("ReviewRoleService.assign")) {
                 published=0;
                 start=System.nanoTime();
-            } else if(start!=0 && name.endsWith("MonthlyReviewService.publishCurrent")) {
+            } else if(start!=0 && published==0 && name.endsWith("MonthlyReviewService.publishCurrent")) {
                 published=System.nanoTime();
             }
         }
@@ -79,8 +87,7 @@ class ReviewRoleClockIntegrationTest {
         @Bean @Primary ReviewInputService measuredInputs(ReviewRdTaskMapper rd, ReviewOaFactMapper oa,
                 ReviewCoverageReconciler coverage,ReviewPublicationMapper db,ObjectMapper json,Trace trace) {
             return new ReviewInputService(rd,oa,coverage,db,json) {
-                @Override public Snapshot load(LocalDate cutoff) {
-                    var result=super.load(cutoff);
+                @Override protected void afterSnapshotRead() {
                     // Pause comparison only, after the claim transaction released the cutover lock.
                     if(!TransactionSynchronizationManager.isActualTransactionActive() &&
                             trace.start!=0 && trace.pause.compareAndSet(true,false)) {
@@ -88,7 +95,6 @@ class ReviewRoleClockIntegrationTest {
                         try { assertTrue(trace.release.await(35,TimeUnit.SECONDS)); }
                         catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}
                     }
-                    return result;
                 }
             };
         }
@@ -109,10 +115,22 @@ class ReviewRoleClockIntegrationTest {
         assertEquals(0,count("SELECT COUNT(*) FROM t_review_adjustment_change"));
         assertEquals(0,count("SELECT COUNT(*) FROM t_review_sheet WHERE self_confirmation IS NOT NULL OR approval IS NOT NULL"));
         assertEquals(0,count("SELECT COUNT(*) FROM t_review_period WHERE month NOT IN ('2026-11-01','2026-12-01','2027-01-01')"));
+        if (ALIGNED) {
+            if(count("SELECT COUNT(*) FROM t_review_observation WHERE run_id=994208")==0) {
+                new ResourceDatabasePopulator(new FileSystemResource(SCRIPTS.resolve("monthly-008.sql")))
+                        .execute(Objects.requireNonNull(db.getDataSource()));
+            }
+            assertEquals(170,count("SELECT COUNT(*) FROM t_review_oa_fact WHERE run_id=994201 AND expected_state='VALUE' AND digest LIKE '008-%'"));
+            assertEquals(2,count("SELECT COUNT(*) FROM t_review_oa_fact WHERE run_id=994208 AND workflow_type='SER02' AND digest LIKE '008-%'"));
+        } else assertEquals(0,count("SELECT COUNT(*) FROM t_review_observation WHERE run_id=994208"));
         new TransactionTemplate((PlatformTransactionManager)tx).executeWithoutResult(status->{
             for(String table:List.of("task","event","line","sheet","owner","input","member","refresh_log","refresh","period"))
                 db.update("DELETE FROM t_review_"+table);
             db.update("DELETE FROM t_review_role_change WHERE actor_id=991000 AND request_id LIKE 'it005-%'");
+            if (ALIGNED) db.update("""
+                DELETE FROM t_review_role_change WHERE actor_id=991000 AND effective_month='2026-12-01'
+                AND user_id IN (991001,991002)
+                """);
             db.update("DELETE FROM t_review_assignment WHERE user_id IN (991001,991002,993003,994161) AND effective_month='2026-12-01'");
             // The closed leader case starts with a published lead sheet, before t0.
             if (demotion) db.update("""
@@ -121,7 +139,8 @@ class ReviewRoleClockIntegrationTest {
                 """);
             db.update("UPDATE t_review_cutover SET activation_month=? WHERE id=1",
                     scenario.equals("activation")?"2026-12-01":"2026-11-01");
-            // Place all 170 valid source lines on the first day of the test month.
+            // The 008 fixture owns its planned dates and first-day observations.
+            if (ALIGNED) return;
             db.update("UPDATE t_presales_oa_sync_run SET started_at='2026-11-30 16:00:00',finished_at='2026-11-30 16:00:00' WHERE id=994201");
             db.update("UPDATE t_review_oa_fact SET observed_at='2026-11-30 16:00:00',completed_at='2026-11-30 16:00:00',plan_on='2026-11-30' WHERE run_id=994201");
         });
@@ -142,70 +161,149 @@ class ReviewRoleClockIntegrationTest {
         }
     }
     static Stream<String> cases() {
-        String filter=System.getenv().getOrDefault("PRD_ROLE_CASE",".*");
+        if (ALIGNED) {
+            String subset=FILTER.equals("008")?"role|user|batch|overlap":FILTER.substring(4);
+            return Stream.of("scores","role","user","batch","overlap","boundary","late")
+                    .filter(name->name.matches(subset)).map(name->name+"/"+(name.equals("role")?"open":"closed"));
+        }
+        String filter=FILTER;
         if (filter.equals("boundary")) return Stream.of("boundary/closed");
         return Stream.of("activation","new-month","first","transfer","leader","remove","batch","overlap")
                 .flatMap(name->Stream.of(name+"/open",name+"/closed")).filter(name->name.matches(filter));
     }
 
-    @ParameterizedTest(name="{0}") @MethodSource("cases")
-    void timing(String sample) throws Exception {
-        String[] parts=sample.split("/");
-        prepare(parts[0],sample.equals("leader/closed"));
+    private Process launch(String[] parts) throws IOException {
         boolean boundary=parts[0].equals("boundary");
         Path scripts=ROOT.resolve("specs/005-apply-monthly-roles/e2e");
-        if (boundary) {
-            new ResourceDatabasePopulator(new FileSystemResource(scripts.resolve("role-access.sql")))
-                    .execute(Objects.requireNonNull(db.getDataSource()));
+        boolean late=parts[0].equals("late");
+        if (boundary || late) {
+            if(!ALIGNED || count("SELECT COUNT(*) FROM t_role WHERE id=994012")==0)
+                new ResourceDatabasePopulator(new FileSystemResource(scripts.resolve("role-access.sql")))
+                        .execute(Objects.requireNonNull(db.getDataSource()));
+            assertEquals(2,count("""
+                SELECT COUNT(*) FROM t_user_role u JOIN t_role r ON r.id=u.role_id
+                WHERE r.id=994012 AND r.role_code='IT005_SELF' AND u.user_id IN (993001,993002)
+                """));
         }
-        var cmd=new ProcessBuilder("node",scripts.resolve(boundary?"role-access.spec.ts":"role-latency.spec.ts").toString(),
+        Path entry=boundary?scripts.resolve("role-access.spec.ts"):ALIGNED?
+                SCRIPTS.resolve(parts[0].equals("scores")?"scores-008.spec.ts":"role-008.spec.ts"):scripts.resolve("role-latency.spec.ts");
+        var cmd=new ProcessBuilder("node",entry.toString(),
                 parts[0],parts[1]).directory(ROOT.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT);
         cmd.environment().keySet().removeIf(k->k.startsWith("PRD_")&&!k.equals("PRD_DEMO_CRED")||k.equals("MYSQL_PWD"));
-        var child=cmd.start();
+        return cmd.start();
+    }
+
+    private final class Round {
+        final String sample;
+        final String[] parts;
+        final boolean boundary, late;
         long end=0, published=0;
         boolean confirmed=false;
+        List<String> timings=new ArrayList<>();
+        boolean visible;
+
+        Round(String sample) {
+            this.sample=sample;
+            parts=sample.split("/");
+            boundary=parts[0].equals("boundary");
+            late=parts[0].equals("late");
+        }
+
+        private void recordVisible(String line) {
+            long seen=System.nanoTime();
+            long saved=trace.start, committed=trace.published;
+            String code=line.substring(8);
+            assertTrue(Set.of("RD_MEMBER","SUPPORT_MEMBER","SUPPORT_LEAD","RD_LEAD","UNASSIGNED").contains(code));
+            assertTrue(saved>0 && committed>=saved && seen>=committed && seen-saved<=60_000_000_000L,sample+" "+code);
+            assertEquals(169,count("SELECT COUNT(*) FROM t_review_member WHERE month='2026-12-01' AND in_roster=1"));
+            assertEquals(170,count("""
+                SELECT COUNT(*) FROM t_review_input i JOIN t_review_period p USING(month,revision)
+                WHERE i.month='2026-12-01' AND i.state='INCLUDED' AND i.source_type='SER01'
+                """));
+            timings.add(String.join(",",parts)+","+code+","+saved+","+committed+","+seen);
+            visible=true;
+            trace.start=0;
+            trace.published=0;
+        }
+
+        void accept(String line) throws Exception {
+            if (ALIGNED && line.startsWith("VISIBLE ")) recordVisible(line);
+            else switch(line) {
+                case "BEGIN" -> {trace.start=System.nanoTime();trace.clock.set(DEC);}
+                case "ARM" -> trace.pause.set(true);
+                case "YEAR" -> {
+                    assertTrue(boundary && trace.loaded.await(30,TimeUnit.SECONDS));
+                    trace.clock.set(Instant.parse("2026-12-31T16:00:00Z"));
+                    trace.release.countDown();
+                    visible=true;
+                }
+                case "PAUSED" -> assertTrue(trace.loaded.await(30,TimeUnit.SECONDS));
+                case "RESUME" -> trace.release.countDown();
+                case "PUBLISHED" -> await(()->trace.published>trace.start && trace.start!=0,"publication");
+                case "VISIBLE" -> {
+                    // Capture first visibility now. Subsequent API and process checks cannot extend t2.
+                    end=System.nanoTime();
+                    published=trace.published;
+                    assertFalse(visible);
+                    assertTrue(trace.start!=0 && published>=trace.start && end>=published
+                        && end-trace.start<=60_000_000_000L,sample);
+                    assertEquals(169,count("SELECT COUNT(*) FROM t_review_member WHERE month='2026-12-01' AND in_roster=1"));
+                    assertTrue(count("SELECT COUNT(*) FROM t_review_input WHERE month='2026-12-01' AND revision=(SELECT revision FROM t_review_period WHERE month='2026-12-01') AND state='INCLUDED' AND source_type='SER01'")>=170);
+                    visible=true;
+                }
+                default -> fail("Unexpected event");
+            }
+        }
+
+        void validate() {
+            if (ALIGNED) {
+                assertEquals(switch(parts[0]) {case "scores","boundary","late" -> 0;case "role","user" -> 5;default -> 1;},timings.size());
+                assertEquals(1,count("""
+                    SELECT COUNT(*) FROM t_review_period WHERE month='2026-12-01' AND rule_version='3'
+                    AND source_watermarks->>'$.oaNodePolicy'='008'
+                    """));
+            }
+            assertTrue(visible || ALIGNED && (parts[0].equals("scores") || late));
+        }
+
+        void recordResult() throws IOException {
+            if (ALIGNED && !timings.isEmpty()) {
+                Files.createDirectories(CSV.getParent());
+                if(!Files.exists(CSV)) Files.writeString(CSV,"scenario,mode,role,t0,t1,t2,valid\n");
+                for(String timing:timings) Files.writeString(CSV,timing+","+confirmed+"\n",StandardOpenOption.APPEND);
+                System.out.printf("SC003 %s rows=%d valid=%s%n",sample,timings.size(),confirmed);
+            } else if (!ALIGNED && !boundary) {
+                Files.createDirectories(CSV.getParent());
+                if(!Files.exists(CSV)) Files.writeString(CSV,"scenario,mode,t0,t1,t2,valid\n");
+                Files.writeString(CSV,String.join(",",parts)+","+trace.start+","+published+","+end+","+confirmed+"\n",StandardOpenOption.APPEND);
+                System.out.printf("SC001 %s backend=%dms visible=%dms valid=%s%n",sample,
+                    (published-trace.start)/1_000_000,(end-trace.start)/1_000_000,confirmed);
+            }
+        }
+    }
+
+    @ParameterizedTest(name="{0}") @MethodSource("cases")
+    void timing(String sample) throws Exception {
+        Round round=new Round(sample);
+        prepare(round.parts[0],sample.equals("leader/closed"));
+        var child=launch(round.parts);
         try(var in=child.inputReader();var out=child.outputWriter()){
-            boolean visible=false;
             for(;;){
                 var line=CompletableFuture.supplyAsync(()->{
                     try{return in.readLine();}catch(IOException e){throw new UncheckedIOException(e);}
                 }).get(85,TimeUnit.SECONDS);
                 assertNotNull(line,"browser stopped: "+sample);
                 if(line.equals("DONE"))break;
-                switch(line) {
-                    case "BEGIN" -> {trace.start=System.nanoTime();trace.clock.set(DEC);}
-                    case "ARM" -> trace.pause.set(true);
-                    case "YEAR" -> {
-                        assertTrue(boundary && trace.loaded.await(30,TimeUnit.SECONDS));
-                        trace.clock.set(Instant.parse("2026-12-31T16:00:00Z"));
-                        trace.release.countDown();
-                        visible=true;
-                    }
-                    case "PAUSED" -> assertTrue(trace.loaded.await(30,TimeUnit.SECONDS));
-                    case "RESUME" -> trace.release.countDown();
-                    case "PUBLISHED" -> await(()->trace.published>trace.start && trace.start!=0,"publication");
-                    case "VISIBLE" -> {
-                        // Capture first visibility now. Subsequent API and process checks cannot extend t2.
-                        end=System.nanoTime();
-                        published=trace.published;
-                        assertFalse(visible);
-                        assertTrue(trace.start!=0 && published>=trace.start && end>=published
-                            && end-trace.start<=60_000_000_000L,sample);
-                        assertEquals(169,count("SELECT COUNT(*) FROM t_review_member WHERE month='2026-12-01' AND in_roster=1"));
-                        assertTrue(count("SELECT COUNT(*) FROM t_review_input WHERE month='2026-12-01' AND revision=(SELECT revision FROM t_review_period WHERE month='2026-12-01') AND state='INCLUDED' AND source_type='SER01'")>=170);
-                        visible=true;
-                    }
-                    default -> fail("Unexpected event");
-                }
+                round.accept(line);
                 out.write("OK\n");out.flush();
             }
-            assertTrue(visible);
+            round.validate();
             // End the command pipe explicitly. On Windows an open stdin can keep Node alive.
             out.close();
             assertTrue(child.waitFor(45,TimeUnit.SECONDS), "Browser did not exit after DONE");
             assertEquals(0,child.exitValue());
-            confirmed=true;
-            if (boundary) {
+            round.confirmed=true;
+            if (round.boundary) {
                 assertEquals(1,count("SELECT COUNT(*) FROM t_review_refresh WHERE month='2026-12-01' AND role_seq>applied_role_seq AND published_revision=1"));
                 System.out.println("SC004 boundary: December remained pending across January and both duty views passed");
             }
@@ -213,13 +311,7 @@ class ReviewRoleClockIntegrationTest {
             trace.release.countDown();
             child.descendants().forEach(ProcessHandle::destroyForcibly);
             if(child.isAlive())child.destroyForcibly().waitFor();
-            if (!boundary) {
-                Files.createDirectories(CSV.getParent());
-                if(!Files.exists(CSV)) Files.writeString(CSV,"scenario,mode,t0,t1,t2,valid\n");
-                Files.writeString(CSV,String.join(",",parts)+","+trace.start+","+published+","+end+","+confirmed+"\n",StandardOpenOption.APPEND);
-                System.out.printf("SC001 %s backend=%dms visible=%dms valid=%s%n",sample,
-                    (published-trace.start)/1_000_000,(end-trace.start)/1_000_000,confirmed);
-            }
+            round.recordResult();
         }
     }
 }

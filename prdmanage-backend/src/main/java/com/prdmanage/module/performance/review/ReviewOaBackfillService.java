@@ -74,8 +74,9 @@ public class ReviewOaBackfillService {
             if (observed.size()!=batch.total()) throw resync(type);
         }
         coverage.finished(type,run);
+        boolean policy008=coverage.uses008(clock.businessDate());
         long changed = observed.stream().filter(o->!o.quality().equals(
-                ReviewOaEvidence.effectiveQuality(type,o.node(),o.quality()))).count();
+                ReviewCoverageMapper.quality(type,o.node(),o.quality(),policy008))).count();
         return Map.of("workflowType",type,"runId",Long.toString(run),"observed",observed.size(),
                 "inserted",missing,"reclassified",changed,"resyncRequired",changed>0,
                 "cutoffDate",clock.businessDate().toString(),"syncHint",hint(type));

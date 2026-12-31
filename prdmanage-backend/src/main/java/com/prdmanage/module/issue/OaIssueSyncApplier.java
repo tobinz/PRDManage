@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.prdmanage.common.ApiException;
 import com.prdmanage.common.CurrentUser;
+import com.prdmanage.module.integration.OaFieldCaptureService;
+import com.prdmanage.module.integration.OaFieldRow;
 import com.prdmanage.module.issue.IssueMapper.Stored;
 import com.prdmanage.module.issue.IssueTypes.Status;
 import com.prdmanage.module.issue.OaIssueBatch.Item;
@@ -36,6 +38,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 class OaIssueSyncApplier {
     @org.springframework.beans.factory.annotation.Autowired
     private com.prdmanage.module.performance.review.ReviewOaFactMapper reviewFacts;
+    @org.springframework.beans.factory.annotation.Autowired
+    private OaFieldCaptureService capture;
     private static final Logger LOG = LoggerFactory.getLogger(OaIssueSyncApplier.class);
     private static final int ATTEMPTS = 3;
     private final IssueService issues;
@@ -79,13 +83,29 @@ class OaIssueSyncApplier {
             fail(runId, item, "GROUP", "INVALID_DANH", "OA 单号为空或超过 64 个字符", token);
             return;
         }
+        var lines = item.lines(token);
+        if (lines.stream().anyMatch(line -> line.row().rejected())) {
+            fail(runId, item, "GROUP", "OA_FIELD_CONFLICT", "OA 原值冲突或无法完整保存", token);
+            return;
+        }
+        var batch = new BatchItem(runId, actor, settings, item, token, cache, item.digest(), lines);
+        OaFieldCaptureService.withDocument("BSCM04", runId, item.danh(), () -> {
+            applyDocument(batch);
+            return null;
+        });
+    }
+
+    private void applyDocument(BatchItem batch) {
         try {
-            applyWithRetry(new BatchItem(runId, actor, settings, item, token, cache, item.digest(), false));
-        } catch (CancellationException e) {
+            applyWithRetry(batch);
+        } catch (CancellationException | OaFieldCaptureService.ExpiredBatch e) {
             throw e;
         } catch (RuntimeException e) {
+            // A competing transaction may have committed while we were writing. A mismatch
+            // is a batch conflict, not a second failed result for a previously committed row.
+            if (recorded(batch, false)) return;
             var failure = failure(e);
-            fail(runId, item, "APPLY", failure.code(), failure.reason(), token);
+            fail(batch.runId(), batch.item(), "APPLY", failure.code(), failure.reason(), batch.token());
         }
     }
 
@@ -95,7 +115,12 @@ class OaIssueSyncApplier {
 
     void applyLagging(long runId, CurrentUser actor, OaSyncSettingsService.Settings settings, String danh,
                       OaWorkflowClient.Token token, Cache cache) {
-        token.check();
+        token.replayOnce(runId, danh, () -> replay(runId, actor, settings, danh, token, cache));
+    }
+
+    private void replay(long runId, CurrentUser actor, OaSyncSettingsService.Settings settings, String danh,
+                        OaWorkflowClient.Token token, Cache cache) {
+        if (sources.failedReplay(runId, danh)) return;
         var item = new Item(danh, List.of(), JsonNodeFactory.instance.arrayNode());
         try {
             var raw = sources.laggingRawRows(danh).orElse(null);
@@ -113,7 +138,7 @@ class OaIssueSyncApplier {
                 throw new IllegalStateException("OA 来源行与工单号不匹配");
             }
             item = grouped.getFirst();
-            applyWithRetry(new BatchItem(runId, actor, settings, item, token, cache, item.digest(), true));
+            applyWithRetry(new BatchItem(runId, actor, settings, item, token, cache, item.digest(), List.of()));
         } catch (CancellationException e) {
             throw e;
         } catch (RuntimeException e) {
@@ -125,6 +150,8 @@ class OaIssueSyncApplier {
     private void applyWithRetry(BatchItem batch) {
         for (int attempt = 1; ; attempt++) {
             batch.token().check();
+            if (recorded(batch, false)) return;
+            if (!batch.replay()) capture.beforeReservation("BSCM04", batch.runId(), batch.item().danh());
             try {
                 Seen seen = peek(batch);
                 Reserved reserved = reserve(batch, seen);
@@ -134,9 +161,15 @@ class OaIssueSyncApplier {
                         var item = batch.item();
                         long id = seen.source()==null ? sources.find(item.danh(),false).orElseThrow().issueId()
                                 : seen.source().issueId();
+                        // Keep cancellation independent of blocked source writes. count() now holds the run lock.
+                        if (recorded(batch, true)) throw new AlreadyRecorded();
+                        capture.save("BSCM04",batch.runId(),item.danh(),id,batch.lines());
                         reviewFacts.observe("BSCM04",item.danh(),id,batch.runId(),item.rows());
                     }
                 });
+                return;
+            } catch (AlreadyRecorded ignored) {
+                // Roll back even provisional work performed before acquiring the source lock.
                 return;
             } catch (RuntimeException error) {
                 if (attempt == ATTEMPTS || !retryable(error)) throw error;
@@ -156,7 +189,7 @@ class OaIssueSyncApplier {
     private void write(BatchItem batch, Seen seen, Reserved reserved) {
         batch.token().check();
         if (skipReplay(batch, seen)) {
-            verify(batch.item(), seen);
+            verify(batch, seen);
             var source = seen.source();
             sources.count(batch.runId(), Result.UNCHANGED, source != null && source.flags().pending());
             return;
@@ -169,14 +202,14 @@ class OaIssueSyncApplier {
         String number = number(batch.item(), seen.issue(), current);
         boolean numberConflict = !batch.item().danh().equals(number);
         if (frozen(seen)) {
-            verify(batch.item(), seen);
+            verify(batch, seen);
             frozen(batch, seen, number, numberConflict);
             return;
         }
 
         var project = merge.project(batch.actor(), batch.cache(), batch.item(), seen.issue(), seen.source(),
                 reserved.archives());
-        verify(batch.item(), seen);
+        verify(batch, seen);
         var draft = merge.draft(batch.actor(), batch.item(), seen.issue(), seen.source(), project, number, numberConflict);
         var lifecycle = lifecycle(batch, seen, draft.fallbackProposedOn());
         var change = draft.apply(batch.cache(), currentOwners(seen), reserved.customerNo(), reserved.archives(),
@@ -187,9 +220,10 @@ class OaIssueSyncApplier {
     }
 
     private void repeat(BatchItem batch, Seen seen) {
-        verify(batch.item(), seen);
+        verify(batch, seen);
         var issue = seen.issue();
         var source = seen.source();
+        if (!batch.replay()) sources.refreshRawRows(issue.id(), batch.item());
         boolean flagged = flagConflict(batch, seen);
         if (flagged) auditMissingChange(batch, issue.id(), Set.of(OaChange.REVIEW_FLAGS));
         sources.count(batch.runId(), flagged ? Result.UPDATED : Result.UNCHANGED, source.flags().pending() || flagged);
@@ -356,9 +390,16 @@ class OaIssueSyncApplier {
         return new Seen(source, issue);
     }
 
-    private void verify(Item item, Seen seen) {
+    private boolean recorded(BatchItem batch, boolean locked) {
+        if (batch.replay()) return false;
+        return capture.already("BSCM04", batch.runId(), batch.item().danh(), batch.lines(), locked)
+                || sources.failed(batch.runId(), batch.item(), "APPLY");
+    }
+
+    private void verify(BatchItem batch, Seen seen) {
         Stored locked = seen.issue() == null ? null : mapper.read(seen.issue().id(), true).orElse(null);
-        var source = sources.find(item.danh(), true).orElse(null);
+        var source = sources.find(batch.item().danh(), true).orElse(null);
+        if (recorded(batch, false)) throw new AlreadyRecorded();
         if (!Objects.equals(locked, seen.issue()) || !Objects.equals(source, seen.source())) {
             throw IssueChecks.versionConflict();
         }
@@ -430,7 +471,10 @@ class OaIssueSyncApplier {
     private record Seen(Source source, Stored issue) {}
     private record FrozenExpected(LocalDate date, Mapping mapping, boolean conflict) {}
     private record BatchItem(long runId, CurrentUser actor, OaSyncSettingsService.Settings settings, Item item,
-                             OaWorkflowClient.Token token, Cache cache, String hash, boolean replay) {}
+                             OaWorkflowClient.Token token, Cache cache, String hash, List<OaFieldRow.Line> lines) {
+        boolean replay() { return lines.isEmpty(); }
+    }
+    private static final class AlreadyRecorded extends RuntimeException {}
     private record Reserved(String customerNo, Reservations archives) {
         private static final Reserved EMPTY = new Reserved(null, Reservations.EMPTY);
     }

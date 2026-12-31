@@ -124,6 +124,16 @@ class OaIssueSourceMapper {
                 .param(issueId).query(String.class).single());
     }
 
+    // NODENAME is intentionally absent from the legacy business digest. Update the
+    // source projection without resetting a manual confirmation or editing the issue.
+    void refreshRawRows(long issueId, OaIssueBatch.Item item) {
+        jdbc.sql("""
+                UPDATE t_issue_oa_source SET raw_rows=:rows, synced_at=:now
+                 WHERE issue_id=:id AND danh=:danh AND raw_rows<>CAST(:rows AS JSON)
+                """).param("rows", item.rows().toString()).param("now", clock.utcDateTime())
+                .param("id", issueId).param("danh", item.danh()).update();
+    }
+
     Long customer(String normalized) {
         return jdbc.sql("SELECT id FROM t_customer WHERE normalized_name=?")
                 .param(normalized).query(Long.class).optional().orElse(null);
@@ -305,11 +315,46 @@ class OaIssueSourceMapper {
         }
     }
 
+    private String lineNumbers(OaIssueBatch.Item item) {
+        return json.valueToTree(item.numbers().stream().distinct().sorted().toList()).toString();
+    }
+
+    boolean failedReplay(long runId, String danh) {
+        return jdbc.sql("""
+                SELECT EXISTS(SELECT 1 FROM t_oa_sync_failure f WHERE f.run_id=r.id AND f.stage='REPLAY'
+                                   AND BINARY f.danh=BINARY ?)
+                FROM t_oa_sync_run r WHERE r.id=? AND r.status='RUNNING' AND r.stage='REPLAYING'
+                   AND r.finished_at IS NULL AND r.batch_error IS NULL
+                """).params(danh, runId).query(Boolean.class).optional()
+                .orElseThrow(() -> new IllegalStateException("OA 重放批次已失效"));
+    }
+
+    boolean failed(long runId, OaIssueBatch.Item item, String stage) {
+        return jdbc.sql("""
+                SELECT 1 FROM t_oa_sync_failure WHERE run_id=? AND stage=?
+                   AND row_numbers=CAST(? AS JSON)
+                   AND (stage<>'REPLAY' OR BINARY danh=BINARY ?) LIMIT 1
+                """).params(runId, stage, lineNumbers(item), item.danh()).query(Integer.class).optional().isPresent();
+    }
+
     void fail(long runId, OaIssueBatch.Item item, String stage, String code, String reason) {
+        jdbc.sql("""
+                SELECT id FROM t_oa_sync_run WHERE id=? AND status='RUNNING'
+                    AND finished_at IS NULL AND batch_error IS NULL FOR UPDATE
+                """).param(runId).query(Long.class).optional()
+                .orElseThrow(() -> new IllegalStateException("OA 批次已结束或正在停止"));
+        if (failed(runId, item, stage)) return;
+        if (!"REPLAY".equals(stage) && OaIssueBatch.validDanh(item.danh())
+                && jdbc.sql("""
+                    SELECT 1 FROM t_oa_field_document
+                    WHERE workflow_type='BSCM04' AND run_id=? AND danh_key=?
+                    """).params(runId, item.danh()).query(Integer.class).optional().isPresent()) {
+            throw new IllegalStateException("同一批次的 OA 单据已提交");
+        }
         jdbc.sql("""
                 INSERT INTO t_oa_sync_failure (run_id,danh,row_numbers,archive_date,stage,error_code,reason,raw_rows)
                 VALUES (?,?,?,?,?,?,?,?)
-                """).params(runId,item.danh(),json.valueToTree(item.numbers()).toString(),
+                """).params(runId,item.danh(),lineNumbers(item),
                         String.join("、", item.values("GUIDRQ")),stage,code,reason,item.rows().toString()).update();
         count(runId, Result.FAILED, false);
     }

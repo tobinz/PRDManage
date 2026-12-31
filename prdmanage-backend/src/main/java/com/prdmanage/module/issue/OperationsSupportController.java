@@ -4,6 +4,7 @@ import static com.prdmanage.module.issue.IssueTypes.*;
 
 import com.prdmanage.common.CurrentUser;
 import com.prdmanage.common.Result;
+import com.prdmanage.module.integration.OaFieldViews;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -58,6 +59,23 @@ class OperationsSupportController extends IssueListing {
     Result<OaIssueSourceMapper.View> source(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id) {
         issues.requireOperationsSource(actor, id);
         return Result.ok(sources.get(actor, id));
+    }
+
+    @GetMapping("/{id}/oa-source/batches")
+    Result<OaFieldViews.Batches> batches(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id,
+                                          @RequestParam(defaultValue = "1") int pageNum,
+                                          @RequestParam(defaultValue = "10") int pageSize) {
+        issues.requireOperationsSource(actor, id);
+        return Result.ok(sources.batches(actor, id, pageNum, pageSize));
+    }
+
+    @GetMapping("/{id}/oa-source/batches/{runId}/rows")
+    Result<OaFieldViews.Rows> rows(@AuthenticationPrincipal CurrentUser actor, @PathVariable @Positive long id,
+                                    @PathVariable @Positive long runId,
+                                    @RequestParam(defaultValue = "1") int pageNum,
+                                    @RequestParam(defaultValue = "10") int pageSize) {
+        issues.requireOperationsSource(actor, id);
+        return Result.ok(sources.rows(actor, id, runId, pageNum, pageSize));
     }
 
     @PostMapping("/{id}/oa-source/acknowledge")

@@ -45,6 +45,10 @@ class OaPresalesSettingsService {
                         rs.getString("start_date"), rs.getInt("timeout_seconds"), rs.getLong("version"), flow.name(), Mode.DEFAULT)).single();
     }
 
+    Settings validatedForInitialization(PresalesTypes.Workflow flow) {
+        return validatedForRun(flow, Mode.FULL, null);
+    }
+
     Settings validatedForRun(PresalesTypes.Workflow flow, Mode mode, String overrideStartDate) {
         var stored = get(flow, true);
         if (!stored.enabled()) throw invalid("请先在系统管理启用 OA 同步");

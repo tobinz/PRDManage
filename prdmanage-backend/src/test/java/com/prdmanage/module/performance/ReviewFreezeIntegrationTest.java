@@ -25,6 +25,8 @@ class ReviewFreezeIntegrationTest {
     @Autowired JdbcTemplate db;
     @Autowired ReviewTypes dates;
     @Autowired ReviewSheetMapper sheets;
+    @Autowired ReviewOaFactMapper facts;
+    @Autowired ReviewCoverageReconciler coverage;
 
     @Test void expectedMonthIsWriteOnceAndKeepsRuleOnePolicy() {
         var month=LocalDate.of(2001,1,1);
@@ -90,6 +92,31 @@ class ReviewFreezeIntegrationTest {
         assertThat(input.load(dates.cutoff(month)).complete()).isFalse();
         var body=Map.of("requestId","v2-freeze","revision","1","version","1");
         assertThat(freeze.freeze(actor,month,body).path("periodState").asText()).isEqualTo("FROZEN");
+        var frozen=periods.find(month).orElseThrow();
+        var sheet=db.queryForMap("SELECT id,version,revision,rule_version,total,state FROM t_review_sheet WHERE month=?",month);
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,workflow_type,started_by,config_snapshot,status,stage,started_at,finished_at)
+            VALUES(981611,'COM04',1,'{}','SUCCEEDED','DONE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+            """);
+        db.update("""
+            INSERT INTO t_oa_field_batch(workflow_type,run_id,support_run_id,origin,dispatch_at,received_at)
+            VALUES('COM04',981611,981611,'INITIAL',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3))
+            """);
+        var rows=com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.arrayNode();
+        rows.addObject().put("DANH","009-FROZEN").put("NODENAME","02任务确认与处理")
+            .put("SHENQRQ","2001-01-03").put("JIHUAWCRQ","2001-01-05");
+        facts.observeSnapshot("COM04","009-FROZEN",981612,981611,rows,java.util.List.of(actor.id()));
+        coverage.finished("COM04",981611);
+        coverage.finished("COM04",981611);
+        assertThat(db.queryForObject("""
+            SELECT COUNT(*) FROM t_review_difference d JOIN t_review_oa_fact f ON d.fact_id=f.id
+            WHERE d.month=? AND f.danh='009-FROZEN'
+            """,Integer.class,month)).isOne();
+        assertThat(periods.find(month).orElseThrow()).isEqualTo(frozen);
+        assertThat(db.queryForMap("SELECT id,version,revision,rule_version,total,state FROM t_review_sheet WHERE month=?",month))
+                .isEqualTo(sheet);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM t_review_input WHERE month=? AND source_key='009-FROZEN'",
+                Integer.class,month)).isZero();
     }
 
     @Test void atomicFreezeAndReplay() {

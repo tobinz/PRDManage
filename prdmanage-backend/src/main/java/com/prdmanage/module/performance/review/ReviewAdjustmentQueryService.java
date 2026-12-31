@@ -177,6 +177,21 @@ public class ReviewAdjustmentQueryService {
         return change;
     }
 
+    public Map<String,Object> basis(CurrentUser actor,LocalDate month,Query query,long changeId,long revision) {
+        var snapshot=snapshot(actor,month,query,true);
+        var period=snapshot.period();
+        var filter=snapshot.filter();
+        if (!"SUPPORT".equals(filter.indicator()) || revision>period.revision()) throw ReviewErrors.missing();
+        var change=history.change(period,snapshot.scope(),filter,changeId);
+        var row=history.basis(period,snapshot.scope(),filter,stable(change),revision);
+        var original=ReviewAdjustmentDecision.original(((Number)row.get("overdueDays")).intValue());
+        row.put("originalDeduction",original);
+        row.putIfAbsent("effectiveDeduction",original);
+        row.put("evidenceRevision",Long.toString(revision));
+        row.put("nodePolicy",ReviewEvaluationContext.uses008(period,revision)?"008":"LEGACY");
+        return row;
+    }
+
     public PageResult<Map<String,Object>> history(CurrentUser actor,LocalDate month,Query query,Location location,boolean focus) {
         var snapshot=snapshot(actor,month,query,true);
         var filter=snapshot.filter();

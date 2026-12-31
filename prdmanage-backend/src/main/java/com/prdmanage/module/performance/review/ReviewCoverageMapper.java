@@ -10,24 +10,28 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class ReviewCoverageMapper {
     private final JdbcClient db;
-
     private final JdbcTemplate batch;
+    private final ReviewOaFactMapper facts;
+    static final String POLICY_PREFIX="oaNodePolicy=008|";
 
-    public ReviewCoverageMapper(JdbcClient db,JdbcTemplate batch) {
+    public ReviewCoverageMapper(JdbcClient db,JdbcTemplate batch,ReviewOaFactMapper facts) {
         this.db=db;
         this.batch=batch;
+        this.facts=facts;
     }
 
     public void lockSource() {
         ReviewSourceLock.lock(db);
     }
 
-    public record Coverage(String type,String state,long run) {}
+    public record Coverage(String type,String state,long run,boolean policy008) {}
 
     public List<Coverage> history(LocalDate cutoff) {
         return db.sql("""
-            SELECT workflow_type,state,run_id FROM t_review_coverage WHERE cutoff_date=? ORDER BY run_id
-            """).param(cutoff).query((rs,n)->new Coverage(rs.getString(1),rs.getString(2),rs.getLong(3))).list();
+            SELECT workflow_type,state,run_id,difference_ref LIKE ? AS policy008
+            FROM t_review_coverage WHERE cutoff_date=? ORDER BY run_id
+            """).params(POLICY_PREFIX+"%",cutoff).query((rs,n)->new Coverage(rs.getString(1),rs.getString(2),
+                    rs.getLong(3),rs.getBoolean(4))).list();
     }
 
     public record Run(long id, boolean successful) {}
@@ -69,9 +73,17 @@ public class ReviewCoverageMapper {
         // A new open order needs dated evidence that it existed by the frozen cutoff.
         // These entries flag differences for review, never recreate past node states.
         List<Object[]> differences=new ArrayList<>();
+        Map<LocalDate,Boolean> policies=new HashMap<>();
+        for (var p:db.sql("""
+                SELECT month,state,cutoff_date,rule_version,source_watermarks,revision,version
+                FROM t_review_period WHERE state='FROZEN'
+                """).query(ReviewPeriodMapper.Period.class).list()) {
+            policies.put(p.month(),ReviewEvaluationContext.uses008(p,p.revision()));
+        }
+        if (policies.isEmpty()) return;
         db.sql("""
                 SELECT p.month,f.id,i.id IS NULL AND f.completed_at IS NULL AS needs_working,
-                       f.node_name,f.quality
+                       f.node_name,f.quality,i.state AS prior_state
                 FROM t_review_period p
                 JOIN t_review_observation o ON o.workflow_type=? AND o.run_id=?
                 JOIN t_review_oa_fact f ON f.id=o.fact_id
@@ -84,9 +96,13 @@ public class ReviewCoverageMapper {
                 ORDER BY p.month,f.id
                 """).params(type,run).query(rs->{
                     while (rs.next()) {
-                        if (rs.getBoolean("needs_working") && !"WORKING".equals(ReviewOaEvidence.effectiveQuality(
-                                type,rs.getString("node_name"),rs.getString("quality")))) continue;
-                        differences.add(new Object[]{rs.getObject("month",LocalDate.class),rs.getLong("id"),observedAt});
+                        var month=rs.getObject("month",LocalDate.class);
+                        String node=rs.getString("node_name"), prior=rs.getString("prior_state");
+                        var quality=quality(type,node,rs.getString("quality"),policies.get(month));
+                        if (rs.getBoolean("needs_working") && !"WORKING".equals(quality)) continue;
+                        // A withdrawn counted task is a difference. An unrelated excluded arrival isn't.
+                        if ((prior==null || "EXCLUDED".equals(prior)) && "UNASSIGNED".equals(quality)) continue;
+                        differences.add(new Object[]{month,rs.getLong("id"),observedAt});
                     }
                     return differences.size();
                 });
@@ -103,12 +119,22 @@ public class ReviewCoverageMapper {
             """).params(type,cutoff).query(Long.class).optional();
     }
 
+    static String quality(String type,String node,String stored,boolean policy008) {
+        if (policy008) return ReviewOaEvidence.quality008(type,node,stored);
+        return ReviewOaEvidence.effectiveQuality(type,node,stored);
+    }
+
     public Map<String,String> observed(String type,LocalDate cutoff) {
+        return observed(type,cutoff,false);
+    }
+
+    Map<String,String> observed(String type,LocalDate cutoff,boolean policy008) {
+        if (policy008) return facts.observed008(type,cutoff);
         Map<String,String> actual = new TreeMap<>();
         var limit = ReviewOaFactMapper.limit(cutoff);
         db.sql(ReviewOaFactMapper.LATEST+" WHERE f.workflow_type=?")
                 .params(limit,limit,type).query((rs,n)->{
-                    String quality = ReviewOaEvidence.effectiveQuality(type,rs.getString("node_name"),rs.getString("quality"));
+                    String quality = quality(type,rs.getString("node_name"),rs.getString("quality"),false);
                     if ("UNASSIGNED".equals(quality)) return false;
                     if ("DONE".equals(quality)) {
                         var completed = rs.getObject("completed_at",java.time.LocalDateTime.class);

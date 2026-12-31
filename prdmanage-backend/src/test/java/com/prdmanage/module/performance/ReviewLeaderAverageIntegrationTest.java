@@ -62,6 +62,32 @@ class ReviewLeaderAverageIntegrationTest extends AdjustmentPublicationFixture {
         assertThat(observed).isEqualTo(inputs);
     }
 
+    @Test void withdrawingOneOfThirtyFiveCompletionsRemovesBothAwardsAndUpdatesTheLead() throws Exception {
+        db.update("UPDATE t_review_oa_fact SET owner_ids=JSON_ARRAY() WHERE run_id=9651020");
+        completed(Long.parseLong(MEMBER),35,"2025-05-04");
+        db.update("""
+            UPDATE t_review_period SET rule_version='3',source_watermarks=JSON_SET(source_watermarks,
+              '$.ruleVersion','3','$.oaNodePolicy','008','$.oaNodePolicyFromRevision','4') WHERE month=?
+            """,MONTH);
+        db.update("UPDATE t_review_sheet SET rule_version='3' WHERE month=? AND revision=4",MONTH);
+        refresh(4);
+        check(LEAD.id(),5,51,Map.of("9651002",50,MEMBER,52));
+        db.update("""
+            INSERT INTO t_presales_oa_sync_run(id,started_by,config_snapshot,status,stage,started_at,finished_at,total_count,raw_row_count)
+            VALUES(9651021,9651001,'{}','SUCCEEDED','DONE','2025-05-06','2025-05-06',1,1)
+            """);
+        db.update("""
+            INSERT INTO t_review_oa_fact(workflow_type,danh,source_id,run_id,observed_at,node_name,plan_on,
+                completion_field,digest,quality,owner_ids,expected_state)
+            SELECT workflow_type,danh,source_id,9651021,'2025-05-06','05D工程师处理','2025-05-01',
+                completion_field,'withdrawn','WORKING',owner_ids,'VALUE' FROM t_review_oa_fact WHERE danh=?
+            ""","mean-"+MEMBER+"-1");
+        db.update("INSERT INTO t_review_observation SELECT workflow_type,run_id,danh,id FROM t_review_oa_fact WHERE run_id=9651021");
+        refresh(5);
+        check(LEAD.id(),6,50,Map.of("9651002",50,MEMBER,50));
+        assertThat(read(USERS+MEMBER+"/lines/SUPPORT?revision=6").at("/page/total").asInt()).isEqualTo(34);
+    }
+
     @Test void t21AverageEachRoundedPersonalScoreOnceAndTraceItsInputs() throws Exception {
         add(9651005,-101);
         add(9651006,-101);
